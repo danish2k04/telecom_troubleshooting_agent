@@ -2,14 +2,18 @@ import json
 
 import pytest
 
-from specrag.chunk import Chunk, read_jsonl, write_jsonl
+from specrag.chunk import Chunk, make_id, parent_section, read_jsonl, write_jsonl
 
 # Real text from TS 38.300 j50, clause 1 "Scope".
 SCOPE = Chunk(
+    id="38.300@j50#1",
     spec="38.300",
     version="j50",
     section="1",
     title="Scope",
+    path="1 Scope",
+    part=1,
+    n_parts=1,
     text=(
         "The present document provides an overview and overall description of the NG-RAN and "
         "focuses on the radio interface protocol architecture of NR connected to 5GC (E-UTRA "
@@ -18,7 +22,42 @@ SCOPE = Chunk(
     ),
 )
 # Real heading from the spec; the text is only there to test non-ASCII characters and newlines.
-UNICODE = Chunk("38.300", "j50", "4.3.1.1", "NG User Plane", "line one\nline two π")
+UNICODE = Chunk(
+    id="38.300@j50#4.3.1.1",
+    spec="38.300",
+    version="j50",
+    section="4.3.1.1",
+    title="NG User Plane",
+    path="4 Overall Architecture and Functional Split > 4.3 Network Interfaces"
+    " > 4.3.1 NG Interface > 4.3.1.1 NG User Plane",
+    part=1,
+    n_parts=1,
+    text="line one\nline two π",
+)
+
+
+def test_make_id_without_split_has_no_suffix():
+    assert make_id("38.300", "j50", "4.3.1.1") == "38.300@j50#4.3.1.1"
+
+
+def test_make_id_for_split_section_ends_with_part_number():
+    assert make_id("38.300", "j50", "9.2.4", part=2, n_parts=5) == "38.300@j50#9.2.4:2"
+
+
+@pytest.mark.parametrize(
+    ("section", "parent"),
+    [
+        ("4.3.1.1", "4.3.1"),
+        ("4.3", "4"),
+        ("4", None),
+        ("A.1", "A"),  # annex subsection -> annex
+        ("A", None),
+        ("16.3.3a", "16.3"),  # inserted clause with a letter suffix
+        ("16.10.6.5A", "16.10.6"),
+    ],
+)
+def test_parent_section(section, parent):
+    assert parent_section(section) == parent
 
 
 def test_round_trip_keeps_chunks_identical(tmp_path):
