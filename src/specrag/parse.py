@@ -211,20 +211,55 @@ def parse_docx(path: Path) -> list[Section]:
     return sections
 
 
-def sections_to_chunks(sections: list[Section], spec: str, version: str) -> list[Chunk]:
-    """Turn sections into chunks. Sections without any text are dropped (they stay in `path`)."""
-    return [
-        Chunk(
-            id=make_id(spec, version, s.number),
-            spec=spec,
-            version=version,
-            section=s.number,
-            title=s.title,
-            path=s.path,
-            part=1,
-            n_parts=1,
-            text="\n".join(s.lines),
-        )
-        for s in sections
-        if s.lines
-    ]
+MAX_WORDS = 300  # target size of a chunk; search models read only ~256-512 tokens
+MIN_TAIL_WORDS = 50  # a shorter last piece is merged into the piece before it
+
+
+def _words(line: str) -> int:
+    return len(line.split())
+
+
+def split_lines(lines: list[str], max_words: int = MAX_WORDS) -> list[list[str]]:
+    """Group lines into parts of at most max_words words, never cutting inside a line.
+
+    A single line longer than max_words stays whole in a part of its own. A last part with
+    fewer than MIN_TAIL_WORDS words is merged into the part before it.
+    """
+    parts: list[list[str]] = []
+    size = 0
+    for line in lines:
+        n = _words(line)
+        if parts and size + n <= max_words:
+            parts[-1].append(line)
+            size += n
+        else:
+            parts.append([line])
+            size = n
+    if len(parts) > 1 and sum(_words(line) for line in parts[-1]) < MIN_TAIL_WORDS:
+        parts[-2].extend(parts.pop())
+    return parts
+
+
+def sections_to_chunks(
+    sections: list[Section], spec: str, version: str, max_words: int = MAX_WORDS
+) -> list[Chunk]:
+    """Turn sections into chunks. Empty sections are dropped (they stay in `path`);
+    long sections are split into several chunks that all keep the section number."""
+    chunks = []
+    for s in sections:
+        parts = split_lines(s.lines, max_words)
+        for n, part in enumerate(parts, start=1):
+            chunks.append(
+                Chunk(
+                    id=make_id(spec, version, s.number, n, len(parts)),
+                    spec=spec,
+                    version=version,
+                    section=s.number,
+                    title=s.title,
+                    path=s.path,
+                    part=n,
+                    n_parts=len(parts),
+                    text="\n".join(part),
+                )
+            )
+    return chunks

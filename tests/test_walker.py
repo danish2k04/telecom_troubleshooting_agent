@@ -6,7 +6,7 @@ from lxml import etree
 
 from fixture_docx import build_fixture
 from specrag.chunk import make_id
-from specrag.parse import W, parse_docx, sections_to_chunks, table_lines
+from specrag.parse import W, parse_docx, sections_to_chunks, split_lines, table_lines
 
 REAL_DOCX = Path(__file__).parents[1] / "data" / "raw" / "38300-j50.docx"
 needs_real_spec = pytest.mark.skipif(not REAL_DOCX.exists(), reason="spec not downloaded")
@@ -94,7 +94,9 @@ def test_equation_text_is_part_of_the_paragraph(chunks):
 def test_chunk_ids_are_unique_and_follow_make_id(chunks):
     ids = [c.id for c in chunks]
     assert len(ids) == len(set(ids))
-    assert all(c.id == make_id("99.999", "a00", c.section) for c in chunks)
+    assert all(
+        c.id == make_id("99.999", "a00", c.section, c.part, c.n_parts) for c in chunks
+    )
 
 
 def test_last_chunk_is_the_last_annex_before_change_history(chunks):
@@ -125,13 +127,19 @@ def real_chunks(real_sections):
     return sections_to_chunks(real_sections, "38.300", "j50")
 
 
+@pytest.fixture(scope="module")
+def real_whole(real_sections):
+    """One chunk per section: nothing is split."""
+    return sections_to_chunks(real_sections, "38.300", "j50", max_words=10**9)
+
+
 @needs_real_spec
-def test_real_counts_match_the_independent_oracle(real_sections, real_chunks):
+def test_real_counts_match_the_independent_oracle(real_sections, real_whole):
     # 617 headings in the table of contents, minus Foreword and the Change history annex;
     # 134 of the remaining ones are parents with no text of their own.
     assert len(real_sections) == 615
     assert sum(1 for s in real_sections if not s.lines) == 134
-    assert len(real_chunks) == 481
+    assert len(real_whole) == 481
 
 
 @needs_real_spec
@@ -221,10 +229,73 @@ def test_annex_table_and_change_history_table(chunks):
 
 
 @needs_real_spec
-def test_real_tables_are_in_their_sections(real_chunks):
-    got = by_section(real_chunks)
+def test_real_tables_are_in_their_sections(real_whole):
+    got = by_section(real_whole)
     assert "column 1: 0; column 2: 15; CP: Normal; Supported for data: Yes" in got["5.1"].text
     assert "CAPC: 2; 5QI: 2, 7, 71" in got["5.6.2"].text
     assert got["5.6.2"].text.count("lower CAPC value means higher priority") == 1
     assert got["16.3.2.1"].text.count("The set of default AMFs is configured") == 1
     assert "Profile ID: 2; UE specific reference: 20 bits (~1 million values)" in got["C"].text
+
+
+# ---------- splitting long sections ----------
+
+
+def test_short_sections_are_not_split():
+    assert split_lines(["a b c", "d e"], max_words=10) == [["a b c", "d e"]]
+
+
+def test_lines_are_packed_up_to_the_limit_and_never_cut():
+    lines = [f"{k} " + "w " * 99 for k in range(5)]  # five lines of 100 words each
+    parts = split_lines(lines, max_words=250)
+    assert [len(p) for p in parts] == [2, 2, 1]
+    assert [line for part in parts for line in part] == lines  # nothing lost, same order
+
+
+def test_one_oversize_line_stays_whole_in_its_own_part():
+    long_line = " ".join(["x"] * 400)
+    parts = split_lines(["intro " * 60, long_line, "outro " * 60], max_words=300)
+    assert [long_line] in parts
+
+
+def test_tiny_last_part_is_merged_into_the_previous_one():
+    lines = ["w " * 280, "w " * 280, "tail words only"]
+    assert [len(p) for p in split_lines(lines, max_words=300)] == [1, 2]
+
+
+def test_fixture_long_section_is_split_with_shared_section_and_path(chunks):
+    parts = [c for c in chunks if c.section == "6"]
+    assert [(c.part, c.n_parts) for c in parts] == [(1, 2), (2, 2)]
+    assert [c.id for c in parts] == ["99.999@a00#6:1", "99.999@a00#6:2"]
+    assert len({c.path for c in parts}) == 1
+    # every paragraph is whole and in order: P0..P7 across the two parts
+    texts = "\n".join(c.text for c in parts).splitlines()
+    assert [line.split()[0] for line in texts] == [f"P{k}" for k in range(8)]
+
+
+def test_fixture_single_oversize_paragraph_is_kept_as_one_chunk(chunks):
+    huge = [c for c in chunks if c.section == "7"]
+    assert len(huge) == 1
+    assert len(huge[0].text.split()) == 350
+
+
+@needs_real_spec
+def test_real_splitting_loses_no_text_and_keeps_ids_unique(real_chunks, real_whole):
+    words = lambda cs: sum(len(c.text.split()) for c in cs)  # noqa: E731
+    assert words(real_chunks) == words(real_whole)
+    assert len({c.id for c in real_chunks}) == len(real_chunks)
+    assert len(real_chunks) == 714  # 481 sections, 110 of them split into 2 to 10 parts
+
+
+@needs_real_spec
+def test_real_parts_stay_near_the_size_limit(real_chunks):
+    sizes = [len(c.text.split()) for c in real_chunks]
+    assert max(sizes) < 400  # 300-word limit plus a merged tail of under 50 words
+
+
+@needs_real_spec
+def test_real_definitions_clause_is_split_between_entries(real_chunks):
+    parts = [c for c in real_chunks if c.section == "3.2"]
+    assert len(parts) == 10
+    assert parts[0].text.startswith("For the purposes of the present document")
+    assert parts[1].text.startswith("Air to Ground network:")  # a new part starts at an entry
