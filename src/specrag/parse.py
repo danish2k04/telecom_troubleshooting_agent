@@ -128,6 +128,36 @@ def _label(number: str, title: str) -> str:
     return f"Annex {number} {title}" if number.isalpha() else f"{number} {title}"
 
 
+def _cell_text(tc) -> str:
+    """Text of a table cell: its paragraphs on one line, whitespace collapsed."""
+    return " ".join(" ".join(paragraph_text(p) for p in tc.findall(W + "p")).split())
+
+
+def table_lines(tbl) -> list[str]:
+    """Render a table as text lines: the first row is the header, each other row one line.
+
+    A data row becomes "Header: value; Header: value" so every line names its columns.
+    - A header cell with no text (an image in the spec) is labelled "column N".
+    - A row holding a single cell merged across the table (a NOTE row) is kept as plain text.
+    - Empty cells are left out. Merged cells are read from the XML, so they appear only once.
+    """
+    rows = [row.findall(W + "tc") for row in tbl.findall(W + "tr")]
+    if not rows:
+        return []
+    headers = [_cell_text(tc) or f"column {i}" for i, tc in enumerate(rows[0], start=1)]
+    lines = []
+    for cells in rows[1:]:
+        texts = [_cell_text(tc) for tc in cells]
+        if len(cells) == 1 and len(headers) > 1:  # spanning row such as "NOTE: ..."
+            if texts[0]:
+                lines.append(texts[0])
+            continue
+        pairs = [f"{h}: {t}" for h, t in zip(headers, texts, strict=False) if t]
+        if pairs:
+            lines.append("; ".join(pairs))
+    return lines
+
+
 def _style_name(p, style_names: dict[str, str]) -> str:
     style = p.find(f"{W}pPr/{W}pStyle")
     return style_names.get(style.get(W + "val"), "Normal") if style is not None else "Normal"
@@ -138,7 +168,6 @@ def parse_docx(path: Path) -> list[Section]:
 
     Skipped on purpose: everything before the first numbered heading (cover, table of
     contents, unnumbered Foreword), and everything from the "Change history" annex on.
-    Tables are not read yet.
     """
     document = docx.Document(str(path))
     style_names = {s.style_id: s.name for s in document.styles}
@@ -147,8 +176,12 @@ def parse_docx(path: Path) -> list[Section]:
     current: Section | None = None
 
     for el in document.element.body.iterchildren():
+        if el.tag == W + "tbl":
+            if current is not None:
+                current.lines.extend(table_lines(el))
+            continue
         if el.tag != W + "p":
-            continue  # tables are handled in a later step
+            continue  # bookmarks and the final section-properties element
         style = _style_name(el, style_names)
         text = paragraph_text(el).strip()
 
