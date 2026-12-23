@@ -1,19 +1,29 @@
 """Download a 3GPP specification from the public archive and extract its .docx."""
 
 import re
+import shutil
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
 
 ARCHIVE = "https://www.3gpp.org/ftp/Specs/archive"
-SPEC_RE = re.compile(r"^(\d{2})\.(\d{3})$")
+SPEC_RE = re.compile(r"(\d{2})\.(\d{3})")  # used with fullmatch: "38.300"
+VERSION_RE = re.compile(r"[a-z0-9]{3}")  # used with fullmatch: "j50" = Release 19, v5.0
+
+
+class DownloadError(Exception):
+    """The spec could not be downloaded. The message says why, in plain words."""
 
 
 def spec_url(spec: str, version: str) -> str:
     """Build the archive URL, e.g. ("38.300", "j50") -> .../38_series/38.300/38300-j50.zip."""
-    match = SPEC_RE.match(spec)
+    # fullmatch (not match + "$"): "$" would also accept a trailing newline.
+    match = SPEC_RE.fullmatch(spec)
     if not match:
         raise ValueError(f"Spec number must look like '38.300', got {spec!r}")
+    if not VERSION_RE.fullmatch(version):
+        raise ValueError(f"Version must be 3 lowercase letters/digits like 'j50', got {version!r}")
     series, number = match.groups()
     return f"{ARCHIVE}/{series}_series/{spec}/{series}{number}-{version}.zip"
 
@@ -30,18 +40,34 @@ def extract_docx(zip_path: Path, out_dir: Path) -> Path:
     return target
 
 
+def _fetch(url: str, dest: Path) -> None:
+    """Download url to dest atomically: write dest.part first, rename only when complete."""
+    part = dest.with_name(dest.name + ".part")
+    request = urllib.request.Request(url, headers={"User-Agent": "specrag/0.1"})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response, part.open("wb") as f:
+            shutil.copyfileobj(response, f)  # streams in blocks, not all in memory
+        part.replace(dest)  # atomic: dest is either missing or complete, never half-written
+    except urllib.error.HTTPError as err:
+        raise DownloadError(
+            f"Server answered HTTP {err.code} for {url}. Does that version exist?"
+        ) from err
+    except (urllib.error.URLError, TimeoutError) as err:
+        raise DownloadError(f"Could not reach {url}: {err}") from err
+    finally:
+        part.unlink(missing_ok=True)  # clean up after any failure or Ctrl-C
+
+
 def download_spec(spec: str, version: str, data_dir: Path = Path("data")) -> Path:
     """Download (if not cached) and return the path of the spec's .docx file."""
+    url = spec_url(spec, version)  # validates the inputs before touching the disk
     raw_dir = data_dir / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
-    url = spec_url(spec, version)
     zip_path = raw_dir / url.rsplit("/", 1)[1]
 
     if not zip_path.exists():
         print(f"Downloading {url}")
-        request = urllib.request.Request(url, headers={"User-Agent": "specrag/0.1"})
-        with urllib.request.urlopen(request, timeout=60) as response:
-            zip_path.write_bytes(response.read())
+        _fetch(url, zip_path)
     else:
         print(f"Using cached {zip_path}")
 

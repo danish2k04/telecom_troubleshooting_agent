@@ -36,6 +36,36 @@ def test_file_has_one_json_object_per_line(tmp_path):
     assert "π" in lines[1]  # written as the character, not as π
 
 
+def test_failed_write_keeps_the_old_good_file(tmp_path):
+    path = tmp_path / "chunks.jsonl"
+    write_jsonl([SCOPE], path)
+    good_bytes = path.read_bytes()
+
+    def crashing_parser():
+        yield UNICODE
+        raise RuntimeError("parser crashed halfway")
+
+    with pytest.raises(RuntimeError):
+        write_jsonl(crashing_parser(), path)
+    assert path.read_bytes() == good_bytes  # old file untouched
+    assert not (tmp_path / "chunks.jsonl.tmp").exists()  # no leftovers
+
+
+def test_file_uses_unix_newlines(tmp_path):
+    path = tmp_path / "chunks.jsonl"
+    write_jsonl([SCOPE], path)
+    assert b"\r" not in path.read_bytes()
+
+
+def test_bad_line_error_names_file_and_line(tmp_path):
+    path = tmp_path / "chunks.jsonl"
+    write_jsonl([SCOPE], path)
+    with path.open("a", encoding="utf-8") as f:
+        f.write('{"spec": "38.300"}\n')  # valid JSON but missing fields
+    with pytest.raises(ValueError, match=r"chunks\.jsonl:2"):
+        list(read_jsonl(path))
+
+
 def test_chunk_is_read_only():
     with pytest.raises(AttributeError):
         SCOPE.title = "changed"
