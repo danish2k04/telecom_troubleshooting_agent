@@ -1,5 +1,6 @@
 """Download a 3GPP specification from the public archive and extract its .docx."""
 
+import http.client
 import re
 import shutil
 import urllib.error
@@ -52,8 +53,10 @@ def _fetch(url: str, dest: Path) -> None:
         raise DownloadError(
             f"Server answered HTTP {err.code} for {url}. Does that version exist?"
         ) from err
-    except (urllib.error.URLError, TimeoutError) as err:
-        raise DownloadError(f"Could not reach {url}: {err}") from err
+    except (OSError, http.client.HTTPException) as err:
+        # OSError covers URLError, timeouts and dropped connections; HTTPException covers
+        # a response cut short (IncompleteRead). HTTPError was handled above.
+        raise DownloadError(f"Could not download {url}: {err!r}") from err
     finally:
         part.unlink(missing_ok=True)  # clean up after any failure or Ctrl-C
 
@@ -65,10 +68,18 @@ def download_spec(spec: str, version: str, data_dir: Path = Path("data")) -> Pat
     raw_dir.mkdir(parents=True, exist_ok=True)
     zip_path = raw_dir / url.rsplit("/", 1)[1]
 
-    if not zip_path.exists():
+    cached = zip_path.exists()
+    if cached:
+        print(f"Using cached {zip_path}")
+    else:
         print(f"Downloading {url}")
         _fetch(url, zip_path)
-    else:
-        print(f"Using cached {zip_path}")
 
-    return extract_docx(zip_path, raw_dir)
+    try:
+        return extract_docx(zip_path, raw_dir)
+    except zipfile.BadZipFile as err:
+        zip_path.unlink(missing_ok=True)  # never keep a broken file in the cache
+        if not cached:  # we just downloaded it: the server sent something that is not a zip
+            raise DownloadError(f"{url} did not return a valid zip file") from err
+        print("The cached file was not a valid zip; downloading it again")
+        return download_spec(spec, version, data_dir)

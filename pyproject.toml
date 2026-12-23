@@ -9,6 +9,7 @@ description = "Citation-grounded question answering over 3GPP specifications"
 requires-python = ">=3.11"
 dependencies = [
     "python-docx==1.2.0",
+    "lxml==6.2.1",  # imported directly (python-docx also needs it)
 ]
 
 [project.optional-dependencies]
@@ -25,6 +26,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]  # lets tests import helper modules (fixture_docx, realspec) reliably
 
 [tool.ruff]
 line-length = 100
@@ -32,3 +34,6 @@ src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E501"]  # test data (XML snippets, spec text) is naturally long

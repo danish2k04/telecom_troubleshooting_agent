@@ -45,7 +45,7 @@ def test_download_saves_docx_and_leaves_no_part_file(tmp_path, monkeypatch):
 
 def test_interrupted_download_leaves_no_zip_to_poison_the_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(download.urllib.request, "urlopen", lambda *a, **k: BrokenResponse())
-    with pytest.raises(ConnectionResetError):
+    with pytest.raises(DownloadError, match="Could not download"):
         download_spec("38.300", "j50", data_dir=tmp_path)
     assert list((tmp_path / "raw").iterdir()) == []  # no .zip and no .part left behind
 
@@ -64,7 +64,7 @@ def test_network_error_becomes_readable_message(tmp_path, monkeypatch):
         raise urllib.error.URLError("no route to host")
 
     monkeypatch.setattr(download.urllib.request, "urlopen", fake_urlopen)
-    with pytest.raises(DownloadError, match="Could not reach"):
+    with pytest.raises(DownloadError, match="Could not download"):
         download_spec("38.300", "j50", data_dir=tmp_path)
 
 

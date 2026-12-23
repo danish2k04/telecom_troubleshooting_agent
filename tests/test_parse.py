@@ -1,12 +1,9 @@
-from pathlib import Path
-
 import pytest
 from lxml import etree
 
+from realspec import REAL_DOCX, needs_real_spec
 from specrag.parse import M, W, paragraph_text, parse_heading
 
-REAL_DOCX = Path(__file__).parents[1] / "data" / "raw" / "38300-j50.docx"
-needs_real_spec = pytest.mark.skipif(not REAL_DOCX.exists(), reason="spec not downloaded")
 NS = f'xmlns:w="{W[1:-1]}" xmlns:m="{M[1:-1]}"'
 
 # ---------- parse_heading: every input is a real heading from TS 38.300 j50 ----------

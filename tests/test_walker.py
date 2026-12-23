@@ -1,15 +1,12 @@
-from pathlib import Path
-
 import pytest
 from docx import Document
 from lxml import etree
 
 from fixture_docx import build_fixture
+from realspec import REAL_DOCX, needs_real_spec
 from specrag.chunk import make_id
 from specrag.parse import W, parse_docx, sections_to_chunks, split_lines, table_lines
 
-REAL_DOCX = Path(__file__).parents[1] / "data" / "raw" / "38300-j50.docx"
-needs_real_spec = pytest.mark.skipif(not REAL_DOCX.exists(), reason="spec not downloaded")
 NS = f'xmlns:w="{W[1:-1]}"'
 
 
@@ -76,8 +73,8 @@ def test_empty_body_paragraph_adds_nothing(chunks):
 def test_all_body_styles_are_kept(chunks):
     got = by_section(chunks)
     assert got["3.1.1"].text.splitlines() == [
-        "Text at depth three.", "-\tbullet one;", "-\tnested bullet;", "1\tthird level;",
-    ]  # fmt: skip
+        "Text at depth three.", "-\tbullet one;", "  -\tnested bullet;", "    1\tthird level;",
+    ]  # fmt: skip  (B2 is indented by 2 spaces, B3 by 4)
     assert "NOTE:\tA note paragraph." in got["3.1.1.1"].text
     assert got["3.1.1.1.1"].text.splitlines() == [
         "Text at depth five.", "Where:", "Equation-world text.",
@@ -284,7 +281,7 @@ def test_real_splitting_loses_no_text_and_keeps_ids_unique(real_chunks, real_who
     words = lambda cs: sum(len(c.text.split()) for c in cs)  # noqa: E731
     assert words(real_chunks) == words(real_whole)
     assert len({c.id for c in real_chunks}) == len(real_chunks)
-    assert len(real_chunks) == 714  # 481 sections, 110 of them split into 2 to 10 parts
+    assert len(real_chunks) == 717  # 481 sections, about 110 of them split into 2 to 10 parts
 
 
 @needs_real_spec

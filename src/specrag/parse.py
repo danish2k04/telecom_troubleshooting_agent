@@ -6,10 +6,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import docx
+from lxml import etree
 
 from specrag.chunk import Chunk, make_id, parent_section
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"  # Word XML namespace
+VML = "{urn:schemas-microsoft-com:vml}"  # old-style pictures (some equations are stored so)
 M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"  # equation namespace
 
 # Symbol-font characters (<w:sym>) that python-docx drops. Verified in the spec: F044 is the
@@ -59,7 +61,13 @@ def _inline_text(parent) -> Iterator[str]:
             mark = {"superscript": "^", "subscript": "_"}.get(
                 align.get(W + "val") if align is not None else None
             )
-            yield f"{mark}{{{text}}}" if mark and text.strip() else text
+            if mark and text.strip():
+                # keep surrounding spaces outside the braces: "N_{TA,offset} " not "N_{TA,offset }"
+                core = text.strip()
+                start = text.index(core)
+                yield f"{text[:start]}{mark}{{{core}}}{text[start + len(core):]}"
+            else:
+                yield text
         elif child.tag == M + "oMath":
             yield _math_text(child)
         elif child.tag == M + "oMathPara":  # a display equation wraps one or more <m:oMath>
@@ -84,6 +92,23 @@ def _run_text(run) -> Iterator[str]:
             font, char = item.get(W + "font"), item.get(W + "char")
             # Never lose a character silently: unknown symbols stay visible as a marker.
             yield SYMBOLS.get((font, char), f"[symbol {font} {char}]")
+        elif item.tag == W + "pict":
+            yield from _picture_equations(item)
+
+
+def _picture_equations(pict) -> Iterator[str]:
+    """Equations stored as old-style VML pictures carry their source in an `equationxml`
+    attribute (a small embedded Word-2003 XML document). Read it, so the symbol is not lost.
+    Pictures without equation source add nothing, like any other figure."""
+    for shape in pict.iter(VML + "shape"):
+        source = shape.get("equationxml")
+        if source is None:
+            continue
+        # recover=True: the embedded document uses namespace prefixes a strict parser rejects
+        root = etree.fromstring(source.encode("utf-8"), etree.XMLParser(recover=True))
+        maths = [] if root is None else [_math_text(m) for m in root.iter(M + "oMath")]
+        # Never lose an equation silently: if nothing could be read, leave a visible marker.
+        yield "".join(maths) if any(maths) else "[equation]"
 
 
 def _math_text(el) -> str:
@@ -111,6 +136,7 @@ def _math_text(el) -> str:
 # ---------------------------------------------------------------------------------------------
 
 STOP_TITLE = "Change history"  # the last annex; it is one huge table and is left out
+LIST_INDENT = {"B2": "  ", "B3": "    "}  # bullet levels B1 > B2 > B3 become indentation
 
 
 @dataclass
@@ -129,8 +155,16 @@ def _label(number: str, title: str) -> str:
 
 
 def _cell_text(tc) -> str:
-    """Text of a table cell: its paragraphs on one line, whitespace collapsed."""
-    return " ".join(" ".join(paragraph_text(p) for p in tc.findall(W + "p")).split())
+    """Text of a table cell: its paragraphs on one line, whitespace collapsed.
+
+    In a cell with several paragraphs, a paragraph that is only "-" is dropped: the spec has
+    a stray one after a NOTE (5.6.2). A cell that is just "-" is a real value and stays.
+    """
+    texts = [" ".join(paragraph_text(p).split()) for p in tc.findall(W + "p")]
+    texts = [t for t in texts if t]
+    if len(texts) > 1:
+        texts = [t for t in texts if t != "-"]
+    return " ".join(texts)
 
 
 def table_lines(tbl) -> list[str]:
@@ -144,6 +178,15 @@ def table_lines(tbl) -> list[str]:
     rows = [row.findall(W + "tc") for row in tbl.findall(W + "tr")]
     if not rows:
         return []
+    # Shapes this code does not handle must fail loudly, never lose or shift text silently.
+    for cells in rows:
+        for tc in cells:
+            if tc.find(W + "tbl") is not None:
+                raise ValueError("Nested tables are not supported")
+            if tc.find(f"{W}tcPr/{W}vMerge") is not None:
+                raise ValueError("Vertically merged table cells are not supported")
+            if len(cells) > 1 and tc.find(f"{W}tcPr/{W}gridSpan") is not None:
+                raise ValueError("A merged cell inside a multi-cell table row is not supported")
     headers = [_cell_text(tc) or f"column {i}" for i, tc in enumerate(rows[0], start=1)]
     lines = []
     for cells in rows[1:]:
@@ -187,8 +230,10 @@ def parse_docx(path: Path) -> list[Section]:
 
         if style.startswith("Heading"):
             heading = parse_heading(text)
-            if heading is None:  # e.g. "Foreword": no number, so no section
-                current = None
+            if heading is None:
+                if sections:  # inside the body, a heading we cannot read would lose its text
+                    raise ValueError(f"Heading without a readable section number: {text!r}")
+                current = None  # before the first section: the unnumbered Foreword
                 continue
             number, title = heading
             if title == STOP_TITLE:
@@ -206,7 +251,9 @@ def parse_docx(path: Path) -> list[Section]:
             sections.append(current)
             by_number[number] = current
         elif current is not None and not style.startswith("toc") and text:
-            current.lines.append(text)
+            # Indent nested bullets: B2 under B1 is the only thing telling "RRC_IDLE: PLMN
+            # selection" and "RRC_INACTIVE: PLMN selection" apart.
+            current.lines.append(LIST_INDENT.get(style, "") + text)
 
     return sections
 
@@ -219,21 +266,34 @@ def _words(line: str) -> int:
     return len(line.split())
 
 
+def _blocks(lines: list[str]) -> list[list[str]]:
+    """Group lines that must stay together: a lead-in ending in ':' goes with what follows
+    it, and a NOTE goes with the line it comments on. A split never separates a block."""
+    blocks: list[list[str]] = []
+    for line in lines:
+        if blocks and (blocks[-1][-1].endswith(":") or line.lstrip().startswith("NOTE")):
+            blocks[-1].append(line)
+        else:
+            blocks.append([line])
+    return blocks
+
+
 def split_lines(lines: list[str], max_words: int = MAX_WORDS) -> list[list[str]]:
     """Group lines into parts of at most max_words words, never cutting inside a line.
 
-    A single line longer than max_words stays whole in a part of its own. A last part with
-    fewer than MIN_TAIL_WORDS words is merged into the part before it.
+    Blocks (see _blocks) are kept whole. A single block longer than max_words stays whole in
+    a part of its own. A last part with fewer than MIN_TAIL_WORDS words is merged into the
+    part before it.
     """
     parts: list[list[str]] = []
     size = 0
-    for line in lines:
-        n = _words(line)
+    for block in _blocks(lines):
+        n = sum(_words(line) for line in block)
         if parts and size + n <= max_words:
-            parts[-1].append(line)
+            parts[-1].extend(block)
             size += n
         else:
-            parts.append([line])
+            parts.append(list(block))
             size = n
     if len(parts) > 1 and sum(_words(line) for line in parts[-1]) < MIN_TAIL_WORDS:
         parts[-2].extend(parts.pop())

@@ -23,6 +23,8 @@ class Chunk:
 
 def make_id(spec: str, version: str, section: str, part: int = 1, n_parts: int = 1) -> str:
     """Build a chunk id. Unsplit sections have no suffix; split ones end in ':<part>'."""
+    if not 1 <= part <= n_parts:
+        raise ValueError(f"part must be between 1 and n_parts, got part={part}, n_parts={n_parts}")
     base = f"{spec}@{version}#{section}"
     return base if n_parts == 1 else f"{base}:{part}"
 
