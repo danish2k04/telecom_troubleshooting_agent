@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Iterator
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -52,6 +53,25 @@ def paragraph_text(p) -> str:
 
 
 def _inline_text(parent) -> Iterator[str]:
+    merged: list[tuple[str | None, str]] = []
+    for mark, text in _pieces(parent):
+        if mark and merged and merged[-1][0] == mark:
+            # Word often splits one subscript over several runs ("RRC-" + "target"): rejoin it
+            merged[-1] = (mark, merged[-1][1] + text)
+        else:
+            merged.append((mark, text))
+    for mark, text in merged:
+        if mark:
+            # keep surrounding spaces outside the braces: "N_{TA,offset} " not "N_{TA,offset }"
+            core = text.strip()
+            start = text.index(core)
+            yield f"{text[:start]}{mark}{{{core}}}{text[start + len(core):]}"
+        else:
+            yield text
+
+
+def _pieces(parent) -> Iterator[tuple[str | None, str]]:
+    """Pieces of a paragraph in order, as (mark, text); mark is '^', '_' or None."""
     for child in parent:
         if child.tag == W + "r":
             text = "".join(_run_text(child))
@@ -61,20 +81,14 @@ def _inline_text(parent) -> Iterator[str]:
             mark = {"superscript": "^", "subscript": "_"}.get(
                 align.get(W + "val") if align is not None else None
             )
-            if mark and text.strip():
-                # keep surrounding spaces outside the braces: "N_{TA,offset} " not "N_{TA,offset }"
-                core = text.strip()
-                start = text.index(core)
-                yield f"{text[:start]}{mark}{{{core}}}{text[start + len(core):]}"
-            else:
-                yield text
+            yield (mark if text.strip() else None), text
         elif child.tag == M + "oMath":
-            yield _math_text(child)
+            yield None, _math_text(child)
         elif child.tag == M + "oMathPara":  # a display equation wraps one or more <m:oMath>
             for math in child.iter(M + "oMath"):
-                yield _math_text(math)
+                yield None, _math_text(math)
         elif child.tag in RUN_WRAPPERS:
-            yield from _inline_text(child)
+            yield from _pieces(child)
 
 
 def _run_text(run) -> Iterator[str]:
@@ -147,6 +161,8 @@ class Section:
     title: str
     path: str  # breadcrumb of ancestors, e.g. "4 Overall ... > 4.3 Network Interfaces"
     lines: list[str] = field(default_factory=list)
+    # Indexes of lines that are bold mini-headings: they must stay with the line after them
+    keep_with_next: set[int] = field(default_factory=set)
 
 
 def _label(number: str, title: str) -> str:
@@ -201,6 +217,23 @@ def table_lines(tbl) -> list[str]:
     return lines
 
 
+MINI_HEADING_MAX_WORDS = 15
+
+
+def _is_mini_heading(p, text: str) -> bool:
+    """A short, entirely bold paragraph: the spec's way of writing an unnumbered sub-heading
+    (e.g. "Detection mechanism") without using a heading style. The spec has 18 of them."""
+    if not text or len(text.split()) > MINI_HEADING_MAX_WORDS:
+        return False
+    runs = [r for r in p.findall(W + "r") if "".join(_run_text(r)).strip()]
+
+    def bold(run) -> bool:
+        b = run.find(f"{W}rPr/{W}b")
+        return b is not None and b.get(W + "val") not in ("0", "false")
+
+    return bool(runs) and all(bold(r) for r in runs)
+
+
 def _style_name(p, style_names: dict[str, str]) -> str:
     style = p.find(f"{W}pPr/{W}pStyle")
     return style_names.get(style.get(W + "val"), "Normal") if style is not None else "Normal"
@@ -253,6 +286,8 @@ def parse_docx(path: Path) -> list[Section]:
         elif current is not None and not style.startswith("toc") and text:
             # Indent nested bullets: B2 under B1 is the only thing telling "RRC_IDLE: PLMN
             # selection" and "RRC_INACTIVE: PLMN selection" apart.
+            if style == "Normal" and _is_mini_heading(el, text):
+                current.keep_with_next.add(len(current.lines))
             current.lines.append(LIST_INDENT.get(style, "") + text)
 
     return sections
@@ -266,19 +301,26 @@ def _words(line: str) -> int:
     return len(line.split())
 
 
-def _blocks(lines: list[str]) -> list[list[str]]:
-    """Group lines that must stay together: a lead-in ending in ':' goes with what follows
-    it, and a NOTE goes with the line it comments on. A split never separates a block."""
+def _blocks(lines: list[str], keep_with_next: AbstractSet[int] = frozenset()) -> list[list[str]]:
+    """Group lines that must stay together: a lead-in ending in ':' or a bold mini-heading
+    goes with what follows it, and a NOTE goes with the line it comments on. A split never
+    separates a block."""
     blocks: list[list[str]] = []
-    for line in lines:
-        if blocks and (blocks[-1][-1].endswith(":") or line.lstrip().startswith("NOTE")):
+    for i, line in enumerate(lines):
+        follows_lead_in = i > 0 and (lines[i - 1].endswith(":") or (i - 1) in keep_with_next)
+        is_note = line.lstrip().startswith("NOTE")
+        if blocks and (follows_lead_in or is_note):
             blocks[-1].append(line)
         else:
             blocks.append([line])
     return blocks
 
 
-def split_lines(lines: list[str], max_words: int = MAX_WORDS) -> list[list[str]]:
+def split_lines(
+    lines: list[str],
+    max_words: int = MAX_WORDS,
+    keep_with_next: AbstractSet[int] = frozenset(),
+) -> list[list[str]]:
     """Group lines into parts of at most max_words words, never cutting inside a line.
 
     Blocks (see _blocks) are kept whole. A single block longer than max_words stays whole in
@@ -287,7 +329,7 @@ def split_lines(lines: list[str], max_words: int = MAX_WORDS) -> list[list[str]]
     """
     parts: list[list[str]] = []
     size = 0
-    for block in _blocks(lines):
+    for block in _blocks(lines, keep_with_next):
         n = sum(_words(line) for line in block)
         if parts and size + n <= max_words:
             parts[-1].extend(block)
@@ -307,7 +349,7 @@ def sections_to_chunks(
     long sections are split into several chunks that all keep the section number."""
     chunks = []
     for s in sections:
-        parts = split_lines(s.lines, max_words)
+        parts = split_lines(s.lines, max_words, s.keep_with_next)
         for n, part in enumerate(parts, start=1):
             chunks.append(
                 Chunk(
