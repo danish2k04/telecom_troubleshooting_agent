@@ -1,7 +1,7 @@
 """Hybrid search: BM25 (keywords) + embeddings (meaning), merged with Reciprocal Rank Fusion."""
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from specrag.bm25 import BM25, tokenize
@@ -20,6 +20,9 @@ from specrag.embed import (
 RRF_K = 60  # the usual constant: a hit at rank r earns 1 / (RRF_K + r)
 CANDIDATES = 100  # at least this many hits per method are fetched before they are merged
 METHODS = ("hybrid", "bm25", "vector")
+# Most words of source text given to the answering model when whole sections are sent. About 3000
+# words is roughly 5-6k tokens, which leaves room for the prompt inside the 8192-token window.
+WHOLE_SECTION_WORDS = 3000
 
 
 def rrf(rankings: list[list[int]], k: int = RRF_K) -> list[tuple[int, float]]:
@@ -75,6 +78,9 @@ class Searcher:
         self.vectors = vectors
         self._model = model
         self.bm25 = BM25([tokenize(search_text(c)) for c in chunks])
+        self._parts: dict[str, list[Chunk]] = {}  # section -> its parts in order
+        for chunk in sorted(chunks, key=lambda c: c.part):
+            self._parts.setdefault(chunk.section, []).append(chunk)
 
     @classmethod
     def load(cls, data_dir: Path, spec: str, version: str, model=None) -> "Searcher":
@@ -137,3 +143,32 @@ class Searcher:
                     first_parts.append(hit)
             hits = first_parts
         return hits[:k]
+
+    def sources(
+        self,
+        question: str,
+        k: int = 5,
+        method: str = "hybrid",
+        whole_sections: bool = False,
+        max_words: int = WHOLE_SECTION_WORDS,
+    ) -> list[Hit]:
+        """The k sections the answering model is given, best first.
+
+        Normally one best part per section. With whole_sections, a section that was split into
+        parts is given with all its parts, as long as the total stays under max_words. Sections
+        that no longer fit keep their best part, so this never gives less than the default.
+        """
+        hits = self.search(question, k=k, method=method, by_section=True)
+        if not whole_sections:
+            return hits
+        room = max_words - sum(len(h.chunk.text.split()) for h in hits)
+        result = []
+        for hit in hits:
+            parts = self._parts[hit.chunk.section]
+            extra = sum(len(p.text.split()) for p in parts) - len(hit.chunk.text.split())
+            if len(parts) > 1 and extra <= room:
+                room -= extra
+                whole = replace(hit.chunk, part=1, n_parts=1, text="\n".join(p.text for p in parts))
+                hit = Hit(whole, hit.score)
+            result.append(hit)
+        return result

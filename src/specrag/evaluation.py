@@ -314,10 +314,13 @@ class AnswerRecord:
         return "cited_other" if self.cited else "uncited"
 
 
-def answers_path(data_dir: Path, spec: str, version: str, model: str, k: int) -> Path:
-    """One file per model and k: data/answers/38300-j50-llama3.1-8b-k5.jsonl."""
+def answers_path(
+    data_dir: Path, spec: str, version: str, model: str, k: int, whole_sections: bool = False
+) -> Path:
+    """One file per setting: data/answers/38300-j50-llama3.1-8b-k5.jsonl, or ...-k5-whole.jsonl."""
     slug = re.sub(r"[^A-Za-z0-9.]+", "-", model).strip("-")
-    return data_dir / "answers" / f"{spec.replace('.', '')}-{version}-{slug}-k{k}.jsonl"
+    variant = "-whole" if whole_sections else ""
+    return data_dir / "answers" / f"{spec.replace('.', '')}-{version}-{slug}-k{k}{variant}.jsonl"
 
 
 def load_answers(path: Path) -> list[AnswerRecord]:
@@ -349,6 +352,7 @@ def run_answers(
     k: int = 5,
     base_url: str = OLLAMA_URL,
     progress: Callable[[str], None] = lambda message: None,
+    whole_sections: bool = False,
 ) -> list[AnswerRecord]:
     """Ask every question and append each answer to `path` as soon as it arrives.
 
@@ -361,7 +365,14 @@ def run_answers(
         for number, q in enumerate(questions, start=1):
             if q.id in done:
                 continue
-            answer = answer_question(searcher, q.question, k=k, model=model, base_url=base_url)
+            answer = answer_question(
+                searcher,
+                q.question,
+                k=k,
+                model=model,
+                base_url=base_url,
+                whole_sections=whole_sections,
+            )
             record = AnswerRecord(
                 id=q.id,
                 style=q.style,

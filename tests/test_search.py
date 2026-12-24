@@ -170,6 +170,55 @@ def test_by_section_still_returns_k_sections_when_parts_come_first():
     ]
 
 
+def part_two_wins_chunks():
+    # "handover" is far more frequent in part 2, so the best part of section 1 is the second one
+    return [
+        Chunk("a:1", "s", "v", "1", "Handover", "Handover", 1, 2, "intro words first part"),
+        Chunk("a:2", "s", "v", "1", "Handover", "Handover", 2, 2, "handover handover handover"),
+        Chunk("b", "s", "v", "2", "Other", "Other", 1, 1, "handover once"),
+    ]
+
+
+def test_sources_are_the_best_part_of_each_section_by_default():
+    searcher = Searcher(part_two_wins_chunks(), np.zeros((3, 2), dtype=np.float32))
+    hits = searcher.sources("handover", k=2, method="bm25")
+    assert [h.chunk.id for h in hits] == ["a:2", "b"]
+
+
+def test_whole_sections_gives_every_part_in_order_as_one_source():
+    searcher = Searcher(part_two_wins_chunks(), np.zeros((3, 2), dtype=np.float32))
+    hits = searcher.sources("handover", k=2, method="bm25", whole_sections=True)
+    first = hits[0].chunk
+    assert first.text == "intro words first part\nhandover handover handover"
+    assert (first.section, first.part, first.n_parts) == ("1", 1, 1)
+    assert hits[1].chunk.text == "handover once"  # a section with one part is unchanged
+
+
+def test_whole_sections_stays_within_the_word_budget():
+    searcher = Searcher(part_two_wins_chunks(), np.zeros((3, 2), dtype=np.float32))
+    # best parts: 3 words + 2 words = 5; adding the other part of section 1 costs 4 more
+    assert searcher.sources("handover", k=2, method="bm25", whole_sections=True, max_words=9)[
+        0
+    ].chunk.text.startswith("intro")
+    tight = searcher.sources("handover", k=2, method="bm25", whole_sections=True, max_words=8)
+    assert [h.chunk.text for h in tight] == ["handover handover handover", "handover once"]
+
+
+def test_a_section_that_does_not_fit_keeps_its_best_part_while_later_ones_may_expand():
+    chunks = [
+        Chunk("a:1", "s", "v", "1", "A", "A", 1, 2, "x " * 100 + "handover"),
+        Chunk("a:2", "s", "v", "1", "A", "A", 2, 2, "y " * 100),
+        Chunk("b:1", "s", "v", "2", "B", "B", 1, 2, "handover handover handover b one"),
+        Chunk("b:2", "s", "v", "2", "B", "B", 2, 2, "b two"),
+    ]
+    searcher = Searcher(chunks, np.zeros((4, 2), dtype=np.float32))
+    hits = searcher.sources("handover", k=2, method="bm25", whole_sections=True, max_words=120)
+    by_section = {h.chunk.section: h.chunk for h in hits}
+    assert by_section["1"].n_parts == 2  # 100 extra words do not fit: still just the best part
+    assert by_section["2"].n_parts == 1  # 2 extra words fit: now both parts, merged
+    assert by_section["2"].text == "handover handover handover b one\nb two"
+
+
 def test_k_larger_than_the_candidate_pool_is_honoured():
     many = [make_chunk(n, f"T{n}", "common word") for n in range(CANDIDATES + 30)]
     searcher = Searcher(many, np.zeros((len(many), 2), dtype=np.float32))

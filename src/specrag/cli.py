@@ -36,6 +36,7 @@ from specrag.search import CANDIDATES, METHODS, RRF_K, Searcher, build_index, in
 
 SNIPPET_CHARS = 200
 MIN_MAX_WORDS = 50  # --max-words below this makes chunks too small to mean anything
+WHOLE_HELP = "give the model every part of a long section (within a word budget), not just one"
 
 
 def summarize(sections: list[Section], chunks: list[Chunk], path: Path) -> str:
@@ -117,7 +118,12 @@ def ask(args: argparse.Namespace) -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     searcher = Searcher.load(args.data_dir, args.spec, args.version)
     answer = answer_question(
-        searcher, args.question, k=args.k, model=args.model, base_url=args.ollama_url
+        searcher,
+        args.question,
+        k=args.k,
+        model=args.model,
+        base_url=args.ollama_url,
+        whole_sections=args.whole_sections,
     )
     print(format_answer(answer))
     for problem in answer.report.problems:
@@ -145,7 +151,9 @@ def run_eval_answers(args: argparse.Namespace) -> int:
     questions, searcher = load_checked_testset(args)
     if args.limit is not None:
         questions = questions[: args.limit]
-    path = answers_path(args.data_dir, args.spec, args.version, args.model, args.k)
+    path = answers_path(
+        args.data_dir, args.spec, args.version, args.model, args.k, args.whole_sections
+    )
     records = run_answers(
         searcher,
         questions,
@@ -154,6 +162,7 @@ def run_eval_answers(args: argparse.Namespace) -> int:
         k=args.k,
         base_url=args.ollama_url,
         progress=lambda message: print(message, file=sys.stderr),
+        whole_sections=args.whole_sections,
     )
     print(f"Answers are saved in {path}")
     print(format_answer_report(records, args.model, args.k))
@@ -163,11 +172,14 @@ def run_eval_answers(args: argparse.Namespace) -> int:
 def run_judge(args: argparse.Namespace) -> int:
     """Grade the saved answers with a second model and compare it with the human labels."""
     questions, searcher = load_checked_testset(args)
-    answers_file = answers_path(args.data_dir, args.spec, args.version, args.model, args.k)
+    answers_file = answers_path(
+        args.data_dir, args.spec, args.version, args.model, args.k, args.whole_sections
+    )
     if not answers_file.exists():
+        whole = " --whole-sections" if args.whole_sections else ""
         raise ValueError(
             f"No answers at {answers_file}. Run first: specrag eval-answers {args.spec} "
-            f"--version {args.version} --model {args.model} -k {args.k}"
+            f"--version {args.version} --model {args.model} -k {args.k}{whole}"
         )
     records = load_answers(answers_file)
     by_id = {q.id: q for q in questions}
@@ -181,13 +193,15 @@ def run_judge(args: argparse.Namespace) -> int:
         model=args.judge_model,
         base_url=args.ollama_url,
         progress=lambda message: print(message, file=sys.stderr),
+        whole_sections=args.whole_sections,
     )
     print(format_judged_summary(records, judgements, args.model, args.judge_model))
     labels_file = args.labels or default_labels_path(args)
     labels = load_labels(labels_file) if labels_file.exists() else {}
     check_labels_match(records, labels)
     print()
-    print(format_overlap_report(overlap_scores(records, by_id, searcher, args.k), labels))
+    scores = overlap_scores(records, by_id, searcher, args.k, args.whole_sections)
+    print(format_overlap_report(scores, labels))
     if labels:
         print()
         print(format_agreement(judgements, labels, args.judge_model))
@@ -196,7 +210,9 @@ def run_judge(args: argparse.Namespace) -> int:
 
 def default_labels_path(args: argparse.Namespace) -> Path:
     """testset/labels-38300-j50-llama3.1-8b-k5.jsonl: next to the test set."""
-    stem = answers_path(Path("."), args.spec, args.version, args.model, args.k).stem
+    stem = answers_path(
+        Path("."), args.spec, args.version, args.model, args.k, args.whole_sections
+    ).stem
     return Path("testset") / f"labels-{stem}.jsonl"
 
 
@@ -262,6 +278,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-k", type=int, default=5, help="sections to give the model (default 5)")
     p.add_argument("--model", default=DEFAULT_MODEL, help=f"Ollama model (default {DEFAULT_MODEL})")
     p.add_argument("--ollama-url", default=OLLAMA_URL, help=f"default: {OLLAMA_URL}")
+    p.add_argument("--whole-sections", action="store_true", help=WHOLE_HELP)
     p.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")
     p.set_defaults(func=ask)
 
@@ -282,6 +299,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model", default=DEFAULT_MODEL, help=f"Ollama model (default {DEFAULT_MODEL})")
     p.add_argument("--ollama-url", default=OLLAMA_URL, help=f"default: {OLLAMA_URL}")
     p.add_argument("--limit", type=int, help="only the first N questions (for a quick trial)")
+    p.add_argument("--whole-sections", action="store_true", help=WHOLE_HELP)
     p.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")
     p.set_defaults(func=run_eval_answers)
 
@@ -293,6 +311,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-k", type=int, default=5, help="k the answers were made with (default 5)")
     p.add_argument("--model", default=DEFAULT_MODEL, help="the model that wrote the answers")
     p.add_argument("--judge-model", default=JUDGE_MODEL, help=f"default {JUDGE_MODEL}")
+    p.add_argument("--whole-sections", action="store_true", help="grade the --whole-sections run")
     p.add_argument("--ollama-url", default=OLLAMA_URL, help=f"default: {OLLAMA_URL}")
     p.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")
     p.set_defaults(func=run_judge)

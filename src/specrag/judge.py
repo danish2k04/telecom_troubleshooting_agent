@@ -77,9 +77,11 @@ class Judgement:
     raw_support: str
 
 
-def cited_source_text(searcher: Searcher, record: AnswerRecord, k: int) -> str:
+def cited_source_text(
+    searcher: Searcher, record: AnswerRecord, k: int, whole_sections: bool = False
+) -> str:
     """The text of the cited sections exactly as the answering model was given them."""
-    hits = searcher.search(record.question, k=k, by_section=True)
+    hits = searcher.sources(record.question, k=k, whole_sections=whole_sections)
     given = {h.chunk.section: h.chunk for h in hits}
     return "\n\n".join(
         f"[§{s}] {given[s].title}\n{given[s].text}" for s in record.cited if s in given
@@ -113,6 +115,7 @@ def judge_answers(
     model: str = JUDGE_MODEL,
     base_url: str = OLLAMA_URL,
     progress: Callable[[str], None] = lambda message: None,
+    whole_sections: bool = False,
 ) -> list[Judgement]:
     """Judge every answer, appending each verdict to `path`. Already-judged answers are skipped."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -121,7 +124,9 @@ def judge_answers(
         for number, record in enumerate(records, start=1):
             if record.id in done:
                 continue
-            judgement = _judge_one(record, questions[record.id], searcher, k, model, base_url)
+            judgement = _judge_one(
+                record, questions[record.id], searcher, k, model, base_url, whole_sections
+            )
             f.write(json.dumps(asdict(judgement), ensure_ascii=False) + "\n")
             f.flush()
             done[record.id] = judgement
@@ -133,7 +138,13 @@ def judge_answers(
 
 
 def _judge_one(
-    record: AnswerRecord, question: Question, searcher: Searcher, k: int, model: str, url: str
+    record: AnswerRecord,
+    question: Question,
+    searcher: Searcher,
+    k: int,
+    model: str,
+    url: str,
+    whole_sections: bool,
 ) -> Judgement:
     if record.refused:
         return Judgement(record.id, SKIPPED, SKIPPED, "", "")
@@ -141,7 +152,7 @@ def _judge_one(
         correctness_messages(record.question, question.evidence, record.text), model, url
     )
     correctness = parse_verdict(reply, CORRECTNESS)
-    sources = cited_source_text(searcher, record, k)
+    sources = cited_source_text(searcher, record, k, whole_sections)
     if not sources:  # it cited nothing it was given: there is nothing to check it against
         return Judgement(record.id, correctness, SKIPPED, reply, "")
     support_reply = chat(support_messages(sources, record.text), model, url)
@@ -309,7 +320,11 @@ class OverlapScores:
 
 
 def overlap_scores(
-    records: Sequence[AnswerRecord], questions: Mapping[str, Question], searcher: Searcher, k: int
+    records: Sequence[AnswerRecord],
+    questions: Mapping[str, Question],
+    searcher: Searcher,
+    k: int,
+    whole_sections: bool = False,
 ) -> list[OverlapScores]:
     """Scores for every answer that was not a refusal."""
     return [
@@ -317,7 +332,7 @@ def overlap_scores(
             r.id,
             r.style,
             reference_recall(questions[r.id].evidence, r.text),
-            novel_word_share(cited_source_text(searcher, r, k), r.text),
+            novel_word_share(cited_source_text(searcher, r, k, whole_sections), r.text),
         )
         for r in records
         if not r.refused

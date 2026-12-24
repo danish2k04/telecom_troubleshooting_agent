@@ -215,22 +215,38 @@ def test_real_testset_is_well_formed_and_balanced():
     assert sum(len(q.gold_sections) > 1 for q in questions) >= 5  # some have several answers
 
 
+HELDOUT = TESTSET.with_name("heldout-38300-j50.jsonl")
+BOTH_SETS = pytest.mark.parametrize("path", [TESTSET, HELDOUT], ids=["main", "heldout"])
+
+
+@BOTH_SETS
 @needs_testset
 @needs_chunks
-def test_every_real_question_is_grounded_in_the_real_chunks():
+def test_every_real_question_is_grounded_in_the_real_chunks(path):
     chunks = list(read_jsonl(REAL_CHUNKS))
-    assert check_evidence(load_questions(TESTSET), chunks) == []
+    assert check_evidence(load_questions(path), chunks) == []
 
 
 @needs_testset
+def test_the_held_out_set_shares_no_gold_section_and_no_id_with_the_main_set():
+    main, held = load_questions(TESTSET), load_questions(HELDOUT)
+    assert len(held) == 40
+    assert {s for q in held for s in q.gold_sections}.isdisjoint(
+        {s for q in main for s in q.gold_sections}
+    )
+    assert {q.id for q in held}.isdisjoint({q.id for q in main})
+
+
+@BOTH_SETS
+@needs_testset
 @needs_chunks
-def test_paraphrase_questions_really_avoid_the_spec_words():
+def test_paraphrase_questions_really_avoid_the_spec_words(path):
     text: dict[str, str] = {}
     for c in read_jsonl(REAL_CHUNKS):
         text[c.section] = text.get(c.section, "") + " " + c.title + " " + c.text
     too_close = [
         (q.id, round(overlap(q.question, " ".join(text[s] for s in q.gold_sections)), 2))
-        for q in load_questions(TESTSET)
+        for q in load_questions(path)
         if q.style == "paraphrase"
         and overlap(q.question, " ".join(text[s] for s in q.gold_sections)) >= PARAPHRASE_MAX_OVERLAP
     ]
@@ -449,6 +465,12 @@ def test_answers_path_makes_the_model_name_safe_for_a_file_name(tmp_path):
     assert answers_path(tmp_path, "38.300", "j50", "org/m:latest", 3).name == (
         "38300-j50-org-m-latest-k3.jsonl"
     )
+
+
+def test_whole_sections_answers_go_to_their_own_file(tmp_path):
+    plain = answers_path(tmp_path, "38.300", "j50", "m", 5)
+    whole = answers_path(tmp_path, "38.300", "j50", "m", 5, whole_sections=True)
+    assert whole.name == "38300-j50-m-k5-whole.jsonl" and whole != plain
 
 
 @pytest.fixture

@@ -191,9 +191,13 @@ def answer_question(
     model: str = DEFAULT_MODEL,
     base_url: str = OLLAMA_URL,
     method: str = "hybrid",
+    whole_sections: bool = False,
 ) -> Answer:
-    """Retrieve k sections (one best part each), ask the model, and check its citations."""
-    hits = tuple(searcher.search(question, k=k, method=method, by_section=True))
+    """Retrieve k sections, ask the model, and check its citations.
+
+    By default each section is given as its best part; see Searcher.sources for whole_sections.
+    """
+    hits = tuple(searcher.sources(question, k=k, method=method, whole_sections=whole_sections))
     text = chat(build_messages(question, hits), model=model, base_url=base_url)
     return Answer(question, text, hits, check_citations(text, hits), model)
 

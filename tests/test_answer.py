@@ -1,5 +1,6 @@
 import json
 
+import numpy as np
 import pytest
 
 from helpers import CHUNKS, FakeModel, FakeOllama
@@ -259,6 +260,22 @@ def test_answer_question_searches_asks_and_checks_the_citations(searcher, ollama
     assert answer.hits[0].chunk.section == "2"
     assert answer.report.cited == ("2",) and answer.report.ok
     assert answer.model == DEFAULT_MODEL
+
+
+def test_answer_question_passes_whole_sections_on_to_the_search(ollama):
+    chunks = [
+        Chunk("a:1", "s", "v", "1", "Paging", "Paging", 1, 2, "paging paging paging"),
+        Chunk("a:2", "s", "v", "1", "Paging", "Paging", 2, 2, "second half"),
+    ]
+    searcher = Searcher(chunks, np.zeros((2, 2), dtype=np.float32))
+    reply(ollama, "x [§1]")
+    answer_question(searcher, "paging", k=1, base_url=ollama.url, method="bm25")
+    answer_question(
+        searcher, "paging", k=1, base_url=ollama.url, method="bm25", whole_sections=True
+    )
+    plain, whole = (p["messages"][1]["content"] for _, p in ollama.requests)
+    assert "second half" not in plain
+    assert "paging paging paging\nsecond half" in whole
 
 
 def test_the_model_is_given_the_retrieved_sections_and_the_question(searcher, ollama):
