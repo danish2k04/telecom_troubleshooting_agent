@@ -21,6 +21,16 @@ class Chunk:
     text: str  # body text, tables already converted to readable lines
 
 
+def chunks_path(data_dir: Path, spec: str, version: str) -> Path:
+    """Where chunks are saved, e.g. data/chunks/38300-j50.jsonl."""
+    return data_dir / "chunks" / f"{spec.replace('.', '')}-{version}.jsonl"
+
+
+def search_text(chunk: Chunk) -> str:
+    """The text both search methods index: the title (a strong hint) followed by the body."""
+    return f"{chunk.title}\n{chunk.text}"
+
+
 def make_id(spec: str, version: str, section: str, part: int = 1, n_parts: int = 1) -> str:
     """Build a chunk id. Unsplit sections have no suffix; split ones end in ':<part>'."""
     if not 1 <= part <= n_parts:

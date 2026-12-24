@@ -1,4 +1,4 @@
-"""Command-line interface: `specrag ingest 38.300 --version j50`."""
+"""Command-line interface: `specrag ingest | index | search`."""
 
 import argparse
 import statistics
@@ -6,14 +6,13 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from specrag.chunk import Chunk, write_jsonl
+from specrag.chunk import Chunk, chunks_path, read_jsonl, write_jsonl
 from specrag.download import DownloadError, download_spec
+from specrag.embed import load_model
 from specrag.parse import MAX_WORDS, Section, parse_docx, sections_to_chunks
+from specrag.search import METHODS, Searcher, build_index, index_file
 
-
-def chunks_path(data_dir: Path, spec: str, version: str) -> Path:
-    """Where chunks are saved, e.g. data/chunks/38300-j50.jsonl."""
-    return data_dir / "chunks" / f"{spec.replace('.', '')}-{version}.jsonl"
+SNIPPET_CHARS = 200
 
 
 def summarize(sections: list[Section], chunks: list[Chunk], path: Path) -> str:
@@ -44,6 +43,41 @@ def ingest(args: argparse.Namespace) -> int:
     return 0
 
 
+def index(args: argparse.Namespace) -> int:
+    """Embed every chunk and save the vectors (the slow part, done once)."""
+    source = chunks_path(args.data_dir, args.spec, args.version)
+    if not source.exists():
+        raise ValueError(
+            f"No chunks at {source}. Run: specrag ingest {args.spec} --version {args.version}"
+        )
+    chunks = list(read_jsonl(source))
+    target = index_file(args.data_dir, args.spec, args.version)
+    build_index(chunks, load_model(), target)
+    print(f"Embedded {len(chunks)} chunks into {target}")
+    return 0
+
+
+def snippet(text: str, limit: int = SNIPPET_CHARS) -> str:
+    """The start of a chunk on one line."""
+    flat = " ".join(text.split())
+    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
+
+
+def search(args: argparse.Namespace) -> int:
+    """Print the best chunks for a question."""
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # spec text has symbols like π
+    searcher = Searcher.load(args.data_dir, args.spec, args.version)
+    hits = searcher.search(args.question, k=args.k, method=args.method)
+    if not hits:
+        print("No results.")
+    for rank, hit in enumerate(hits, start=1):
+        c = hit.chunk
+        part = f" (part {c.part}/{c.n_parts})" if c.n_parts > 1 else ""
+        print(f"{rank}. [{c.section}] {c.title}{part}  score {hit.score:.3f}")
+        print(f"   {snippet(c.text)}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="specrag", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -59,6 +93,21 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"split sections longer than this (default {MAX_WORDS})",
     )
     p.set_defaults(func=ingest)
+
+    p = commands.add_parser("index", help="embed the chunks of an ingested spec (run once)")
+    p.add_argument("spec", help="spec number, e.g. 38.300")
+    p.add_argument("--version", required=True, help="archive version code, e.g. j50")
+    p.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")
+    p.set_defaults(func=index)
+
+    p = commands.add_parser("search", help="find the chunks that best answer a question")
+    p.add_argument("spec", help="spec number, e.g. 38.300")
+    p.add_argument("question", help="the question, in quotes")
+    p.add_argument("--version", required=True, help="archive version code, e.g. j50")
+    p.add_argument("-k", type=int, default=5, help="how many results (default 5)")
+    p.add_argument("--method", choices=METHODS, default="hybrid", help="default: hybrid")
+    p.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")
+    p.set_defaults(func=search)
     return parser
 
 

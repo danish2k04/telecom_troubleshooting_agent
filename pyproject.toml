@@ -10,6 +10,8 @@ requires-python = ">=3.11"
 dependencies = [
     "python-docx==1.2.0",
     "lxml==6.2.1",  # imported directly (python-docx also needs it)
+    "numpy==2.5.5",  # imported directly (sentence-transformers also needs it)
+    "sentence-transformers==6.3.0",  # embedding model (pulls in PyTorch)
 ]
 
 [project.optional-dependencies]
