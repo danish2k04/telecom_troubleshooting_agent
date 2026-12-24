@@ -1,3 +1,4 @@
+
 import pytest
 
 from specrag.bm25 import BM25, tokenize
@@ -14,6 +15,10 @@ def test_joined_terms_keep_the_whole_and_the_parts():
 
 def test_notation_from_chunks_is_split_sensibly():
     assert tokenize("K_{offset} x^{n}") == ["k", "offset", "x", "n"]
+
+
+def test_non_ascii_words_are_kept():
+    assert tokenize("π Δ Ünicode café") == ["π", "δ", "ünicode", "café"]
 
 
 def test_tokenize_empty():
@@ -71,3 +76,17 @@ def test_top_respects_k_and_breaks_ties_by_index():
 def test_empty_corpus_is_an_error():
     with pytest.raises(ValueError):
         BM25([])
+
+
+# ---------- bm25 numbers ----------
+
+
+def test_bm25_exact_scores_and_idf():
+    bm25 = BM25([["a", "b"], ["a", "c", "c", "c"], ["d"]])
+    assert bm25.scores(["a"]) == pytest.approx([0.5022939549, 0.3556784221, 0.0])
+    assert bm25.idf["d"] == pytest.approx(0.9808292530)
+    assert bm25.idf["a"] == pytest.approx(0.4700036292)
+
+
+def test_bm25_all_documents_empty_does_not_divide_by_zero():
+    assert BM25([[], []]).scores(["a"]) == [0.0, 0.0]

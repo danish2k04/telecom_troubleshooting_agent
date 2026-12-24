@@ -10,8 +10,9 @@ import math
 import re
 from collections import Counter
 
-# A term is letters/digits, optionally joined by "_" or "-": RRC_INACTIVE, NG-RAN, 5G.
-TERM_RE = re.compile(r"[a-z0-9]+(?:[_-][a-z0-9]+)*")
+# A term is letters/digits (any alphabet: π, Δ, é), optionally joined by "_" or "-":
+# RRC_INACTIVE, NG-RAN, 5G. [^\W_] means "a word character that is not an underscore".
+TERM_RE = re.compile(r"[^\W_]+(?:[_-][^\W_]+)*")
 JOINERS_RE = re.compile(r"[_-]")
 
 

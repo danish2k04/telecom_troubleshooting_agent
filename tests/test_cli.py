@@ -1,12 +1,20 @@
+import io
+import re
 import shutil
+import sys
 
+import numpy as np
 import pytest
 
-from fixture_docx import build_fixture
-from realspec import REAL_DOCX, needs_real_spec
+import specrag.cli
+import specrag.search
+from helpers import CHUNKS, REAL_DOCX, FakeModel, build_fixture, needs_real_spec, write_data
 from specrag import cli
-from specrag.chunk import read_jsonl
+from specrag.chunk import Chunk, chunks_path, read_jsonl, write_jsonl
+from specrag.cli import main
 from specrag.download import DownloadError
+from specrag.embed import MODEL_NAME, save_vectors
+from specrag.search import fingerprint, index_file
 
 
 @pytest.fixture
@@ -73,3 +81,158 @@ def test_ingest_real_spec_end_to_end_from_the_cached_download(tmp_path, capsys):
     assert len(chunks) == 717
     assert len({c.id for c in chunks}) == 717
     assert "Wrote 717 chunks" in capsys.readouterr().out
+
+
+# ---------- command line ----------
+
+
+def test_cli_index_then_search(tmp_path, monkeypatch, capsys):
+    write_jsonl(CHUNKS, chunks_path(tmp_path, "38.300", "j50"))
+    fake = FakeModel()
+    monkeypatch.setattr(specrag.cli, "load_model", lambda: fake)
+    monkeypatch.setattr(specrag.search, "load_model", lambda: fake)
+    base = ["--version", "j50", "--data-dir", str(tmp_path)]
+
+    assert main(["index", "38.300", *base]) == 0
+    assert "Embedded 3 chunks" in capsys.readouterr().out
+
+    assert main(["search", "38.300", "random access", "-k", "1", *base]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("1. [3] Access")
+    assert "random access preamble" in out
+
+
+def test_cli_search_with_nothing_found(tmp_path, capsys):
+    write_data(tmp_path)
+    argv = ["search", "38.300", "zzzz", "--method", "bm25", "--version", "j50"]
+    assert main([*argv, "--data-dir", str(tmp_path)]) == 0
+    assert "No results." in capsys.readouterr().out
+
+
+def test_cli_search_before_ingest_is_a_clean_error(tmp_path, capsys):
+    argv = ["search", "38.300", "q", "--version", "j50", "--data-dir", str(tmp_path)]
+    assert main(argv) == 1
+    assert "specrag ingest" in capsys.readouterr().err
+
+
+def test_cli_index_before_ingest_is_a_clean_error(tmp_path, capsys):
+    assert main(["index", "38.300", "--version", "j50", "--data-dir", str(tmp_path)]) == 1
+    assert "specrag ingest" in capsys.readouterr().err
+
+
+# ---------- command line ----------
+
+
+def make_cli_data(tmp_path):
+    chunks = [
+        Chunk("c1", "38.300", "j50", "1", "Single", "Single", 1, 1, "handover text"),
+        Chunk("c2:2", "38.300", "j50", "2", "Split", "Split", 2, 3, "handover again"),
+        Chunk("c3", "38.300", "j50", "3", "Third", "Third", 1, 1, "handover more"),
+    ]
+    write_jsonl(chunks, chunks_path(tmp_path, "38.300", "j50"))
+    save_vectors(
+        index_file(tmp_path, "38.300", "j50"),
+        [c.id for c in chunks],
+        np.zeros((3, 2), dtype=np.float32),
+        MODEL_NAME,
+        fingerprint(chunks),
+    )
+
+
+def search_argv(tmp_path, *extra):
+    return ["search", "38.300", "handover", "--version", "j50", "--data-dir", str(tmp_path), *extra]
+
+
+def test_snippet_boundaries_and_flattening():
+    assert cli.snippet("a" * 200) == "a" * 200
+    assert cli.snippet("a" * 201) == "a" * 199 + "…"
+    assert cli.snippet("a\n\n  b\tc") == "a b c"
+    assert len(cli.snippet("word " * 300)) == 200
+    assert cli.snippet("abcdef", limit=4) == "abc…"
+
+
+def test_parser_defaults():
+    args = cli.build_parser().parse_args(["search", "38.300", "q", "--version", "j50"])
+    assert (args.k, args.method) == (5, "hybrid")
+
+
+def test_cli_search_output_format_k_and_part_label(tmp_path, capsys):
+    make_cli_data(tmp_path)
+    assert cli.main(search_argv(tmp_path, "--method", "bm25", "-k", "2")) == 0
+    heads = [x for x in capsys.readouterr().out.splitlines() if re.match(r"\d+\. ", x)]
+    assert len(heads) == 2  # -k is honoured
+    assert all(re.fullmatch(r"\d\. \[\d\] \w+( \(part 2/3\))?  score \d\.\d{3}", h) for h in heads)
+    assert not any("(part" in h for h in heads if "[2]" not in h)  # only split sections get it
+    assert cli.main(search_argv(tmp_path, "--method", "bm25", "-k", "3")) == 0
+    assert "[2] Split (part 2/3)" in capsys.readouterr().out
+
+
+def test_cli_search_works_when_stdout_cannot_be_reconfigured(tmp_path, monkeypatch):
+    make_cli_data(tmp_path)
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    assert cli.main(search_argv(tmp_path, "--method", "bm25")) == 0
+
+
+def test_cli_search_question_without_words_is_a_clean_error(tmp_path, capsys):
+    make_cli_data(tmp_path)
+    argv = ["search", "38.300", "???", "--version", "j50", "--data-dir", str(tmp_path)]
+    assert cli.main([*argv, "--method", "bm25"]) == 1
+    assert "no searchable words" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["search", "index"])
+@pytest.mark.parametrize(
+    ("spec", "version"),
+    [("../../x", "j50"), ("abc", "j50"), ("38300", "j50"), ("38.300", "../x"), ("38.300", "J50")],
+)
+def test_cli_rejects_malformed_spec_and_version_before_touching_files(
+    tmp_path, capsys, command, spec, version
+):
+    argv = [command, spec, "--version", version, "--data-dir", str(tmp_path)]
+    if command == "search":
+        argv.insert(2, "question")
+    assert cli.main(argv) == 1
+    err = capsys.readouterr().err
+    assert "must look like" in err or "lowercase" in err
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "49", "ten"])
+def test_cli_rejects_silly_max_words(value):
+    argv = ["ingest", "38.300", "--version", "j50", "--max-words", value]
+    with pytest.raises(SystemExit) as exit_info:
+        cli.build_parser().parse_args(argv)
+    assert exit_info.value.code == 2
+
+
+def test_cli_accepts_max_words_at_the_minimum():
+    argv = ["ingest", "38.300", "--version", "j50", "--max-words", str(cli.MIN_MAX_WORDS)]
+    assert cli.build_parser().parse_args(argv).max_words == cli.MIN_MAX_WORDS
+
+
+def test_cli_index_warns_about_chunks_the_model_would_cut(tmp_path, monkeypatch, capsys):
+    class Short(FakeModel):
+        max_seq_length = 3
+        tokenizer = staticmethod(lambda text: {"input_ids": text.split()})
+
+    write_jsonl(CHUNKS, chunks_path(tmp_path, "38.300", "j50"))
+    monkeypatch.setattr(cli, "load_model", Short)
+    argv = ["index", "38.300", "--version", "j50", "--data-dir", str(tmp_path)]
+    assert cli.main(argv) == 0
+    err = capsys.readouterr().err
+    assert "warning: 3 chunks" in err and CHUNKS[0].id in err
+
+
+def test_cli_search_reports_a_damaged_index_cleanly(tmp_path, capsys):
+    make_cli_data(tmp_path)
+    index_file(tmp_path, "38.300", "j50").write_bytes(b"garbage")
+    assert cli.main(search_argv(tmp_path)) == 1
+    assert "damaged" in capsys.readouterr().err
+
+
+def test_a_stale_index_with_changed_text_is_refused_through_the_cli(tmp_path, capsys):
+    write_data(tmp_path)
+    changed = [Chunk(*[*list(c.__dict__.values())[:-1], "other text"]) for c in CHUNKS]
+    write_jsonl(changed, chunks_path(tmp_path, "38.300", "j50"))  # same ids, new text
+    assert cli.main(search_argv(tmp_path, "--method", "bm25")) == 1
+    assert "different chunks" in capsys.readouterr().err

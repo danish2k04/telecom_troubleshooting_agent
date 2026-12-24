@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from specrag.chunk import Chunk, make_id, parent_section, read_jsonl, write_jsonl
+from specrag.chunk import Chunk, make_id, parent_section, read_jsonl, search_text, write_jsonl
 
 # Real text from TS 38.300 j50, clause 1 "Scope".
 SCOPE = Chunk(
@@ -21,6 +21,8 @@ SCOPE = Chunk(
         "are specified in companion specifications of the 38 series."
     ),
 )
+
+
 # Real heading from the spec; the text is only there to test non-ASCII characters and newlines.
 UNICODE = Chunk(
     id="38.300@j50#4.3.1.1",
@@ -108,3 +110,35 @@ def test_bad_line_error_names_file_and_line(tmp_path):
 def test_chunk_is_read_only():
     with pytest.raises(AttributeError):
         SCOPE.title = "changed"
+
+
+# ---------- chunk file ----------
+
+CHUNK = Chunk("38.300@j50#1", "38.300", "j50", "1", "Scope", "1 Scope", 1, 1, "pi π")
+
+
+def test_non_ascii_text_is_written_as_characters_not_escapes(tmp_path):
+    path = tmp_path / "c.jsonl"
+    write_jsonl([CHUNK], path)
+    raw = path.read_text(encoding="utf-8")
+    assert "π" in raw
+    assert "\\u03c0" not in raw
+
+
+def test_bad_line_error_keeps_its_cause(tmp_path):
+    path = tmp_path / "c.jsonl"
+    path.write_text("not json\n", encoding="utf-8")
+    with pytest.raises(ValueError) as info:
+        list(read_jsonl(path))
+    assert info.value.__cause__ is not None
+
+
+@pytest.mark.parametrize(("part", "n_parts"), [(0, 1), (2, 1), (9, 3), (1, 0)])
+def test_make_id_rejects_impossible_part_numbers(part, n_parts):
+    with pytest.raises(ValueError):
+        make_id("38.300", "j50", "1", part, n_parts)
+
+
+def test_search_text_is_title_then_body():
+    chunk = Chunk("id", "38.300", "j50", "6.5", "SDAP Sublayer", "p", 1, 1, "Body text.")
+    assert search_text(chunk) == "SDAP Sublayer\nBody text."

@@ -7,12 +7,13 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from specrag.chunk import Chunk, chunks_path, read_jsonl, write_jsonl
-from specrag.download import DownloadError, download_spec
+from specrag.download import DownloadError, check_spec_version, download_spec
 from specrag.embed import load_model
 from specrag.parse import MAX_WORDS, Section, parse_docx, sections_to_chunks
 from specrag.search import METHODS, Searcher, build_index, index_file
 
 SNIPPET_CHARS = 200
+MIN_MAX_WORDS = 50  # --max-words below this makes chunks too small to mean anything
 
 
 def summarize(sections: list[Section], chunks: list[Chunk], path: Path) -> str:
@@ -45,6 +46,7 @@ def ingest(args: argparse.Namespace) -> int:
 
 def index(args: argparse.Namespace) -> int:
     """Embed every chunk and save the vectors (the slow part, done once)."""
+    check_spec_version(args.spec, args.version)
     source = chunks_path(args.data_dir, args.spec, args.version)
     if not source.exists():
         raise ValueError(
@@ -52,8 +54,14 @@ def index(args: argparse.Namespace) -> int:
         )
     chunks = list(read_jsonl(source))
     target = index_file(args.data_dir, args.spec, args.version)
-    build_index(chunks, load_model(), target)
+    too_long = build_index(chunks, load_model(), target)
     print(f"Embedded {len(chunks)} chunks into {target}")
+    if too_long:
+        print(
+            f"warning: {len(too_long)} chunks are longer than the model's input limit, so their "
+            f"last part is not reflected in their vector: {', '.join(too_long)}",
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -65,7 +73,9 @@ def snippet(text: str, limit: int = SNIPPET_CHARS) -> str:
 
 def search(args: argparse.Namespace) -> int:
     """Print the best chunks for a question."""
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # spec text has symbols like π
+    check_spec_version(args.spec, args.version)
+    if hasattr(sys.stdout, "reconfigure"):  # spec text has symbols like π; not all streams can
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     searcher = Searcher.load(args.data_dir, args.spec, args.version)
     hits = searcher.search(args.question, k=args.k, method=args.method)
     if not hits:
@@ -78,6 +88,19 @@ def search(args: argparse.Namespace) -> int:
     return 0
 
 
+def max_words_arg(value: str) -> int:
+    """argparse type for --max-words: whole numbers of at least MIN_MAX_WORDS."""
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a whole number") from None
+    if number < MIN_MAX_WORDS:
+        raise argparse.ArgumentTypeError(
+            f"must be at least {MIN_MAX_WORDS} (tiny chunks would be useless), got {number}"
+        )
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="specrag", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -88,7 +111,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")
     p.add_argument(
         "--max-words",
-        type=int,
+        type=max_words_arg,
         default=MAX_WORDS,
         help=f"split sections longer than this (default {MAX_WORDS})",
     )

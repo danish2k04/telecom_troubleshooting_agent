@@ -1,21 +1,26 @@
-"""Build a SMALL synthetic 3GPP-style .docx that exercises every tricky parser case.
-
-It lets the parser tests run without the real spec (which is git-ignored, so CI has none).
-Style names are the REAL ones from 38300-j50.docx (toc 1..8, Heading 1..8, B1..B3, NO, EX, EW,
-FP, TH, TF). Section numbers and texts are synthetic and say so; they are not spec content.
-"""
+"""Shared test helpers: a synthetic spec .docx, the real-spec switch and a fake embedding model."""
 
 from pathlib import Path
 
+import numpy as np
+import pytest
 from docx import Document
 from docx.enum.style import WD_STYLE_TYPE
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls
 
+from specrag.chunk import Chunk, chunks_path, write_jsonl
+from specrag.embed import MODEL_NAME, save_vectors
+from specrag.search import fingerprint, index_file
+
 M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+
+
 EXTRA_STYLES = [
     "toc 1", "toc 2", "toc 3", "toc 8", "B1", "B2", "B3", "NO", "EX", "EW", "FP", "TH", "TF",
 ]  # fmt: skip
+
+
 LONG_PARA = ("word " * 59).strip() + "."  # 60 words
 
 
@@ -157,3 +162,54 @@ def build_fixture(path) -> Path:
 
     doc.save(str(path))
     return Path(path)
+
+
+REAL_DOCX = Path(__file__).parents[1] / "data" / "raw" / "38300-j50.docx"
+
+
+needs_real_spec = pytest.mark.skipif(not REAL_DOCX.exists(), reason="spec not downloaded")
+
+
+# ---------- a tiny corpus with a fake model ----------
+
+TOPICS = ("handover", "paging", "random")  # the fake model's three "meanings"
+
+
+class FakeModel:
+    def __init__(self):
+        self.calls = 0
+
+    def encode(self, texts, **kwargs):
+        self.calls += 1
+        single = isinstance(texts, str)
+        rows = []
+        for text in [texts] if single else texts:
+            v = np.array([text.lower().count(t) for t in TOPICS], dtype=np.float64) + 0.01
+            rows.append(v / np.linalg.norm(v))
+        return rows[0] if single else np.array(rows)
+
+
+def make_chunk(n: int, title: str, text: str) -> Chunk:
+    return Chunk(f"38.300@j50#{n}", "38.300", "j50", str(n), title, title, 1, 1, text)
+
+
+CHUNKS = [
+    make_chunk(1, "Mobility", "A handover moves the UE to another cell. handover handover"),
+    make_chunk(2, "Paging", "The network pages the UE with paging messages. RRC_INACTIVE"),
+    make_chunk(3, "Access", "random access preamble. random access response"),
+]
+
+
+# ---------- loading from disk ----------
+
+
+def write_data(data_dir: Path, model_name: str = MODEL_NAME, ids=None, indexed=CHUNKS):
+    """Write chunks, plus an index built from `indexed` (the same chunks unless told otherwise)."""
+    write_jsonl(CHUNKS, chunks_path(data_dir, "38.300", "j50"))
+    save_vectors(
+        index_file(data_dir, "38.300", "j50"),
+        ids or [c.id for c in indexed],
+        np.zeros((len(indexed), 3), dtype=np.float32),
+        model_name,
+        fingerprint(indexed),
+    )

@@ -28,7 +28,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tests"]  # lets tests import helper modules (fixture_docx, realspec) reliably
+pythonpath = ["tests"]  # lets tests import helper modules (helpers.py) reliably
 
 [tool.ruff]
 line-length = 100

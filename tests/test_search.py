@@ -1,14 +1,12 @@
-from pathlib import Path
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
-import specrag.cli
-import specrag.search
+from helpers import CHUNKS, FakeModel, make_chunk, write_data
 from specrag.chunk import Chunk, chunks_path, write_jsonl
-from specrag.cli import main
-from specrag.embed import MODEL_NAME, save_vectors
-from specrag.search import Searcher, build_index, index_file, rrf
+from specrag.embed import QUERY_PREFIX
+from specrag.search import CANDIDATES, Searcher, build_index, fingerprint, index_file, rrf
 
 # ---------- RRF ----------
 
@@ -33,34 +31,16 @@ def test_rrf_empty_lists():
     assert rrf([]) == [] and rrf([[], []]) == []
 
 
-# ---------- a tiny corpus with a fake model ----------
-
-TOPICS = ("handover", "paging", "random")  # the fake model's three "meanings"
-
-
-class FakeModel:
-    def __init__(self):
-        self.calls = 0
-
-    def encode(self, texts, **kwargs):
-        self.calls += 1
-        single = isinstance(texts, str)
-        rows = []
-        for text in [texts] if single else texts:
-            v = np.array([text.lower().count(t) for t in TOPICS], dtype=np.float64) + 0.01
-            rows.append(v / np.linalg.norm(v))
-        return rows[0] if single else np.array(rows)
+def test_rrf_equal_scores_prefer_the_better_individual_rank_then_the_lower_index():
+    # With k=0 all three documents score exactly 1.0: docs 10 and 99 are 1st in one list,
+    # doc 3 is 2nd in both (1/2 + 1/2). Doc 3 has the lowest index but never ranked first.
+    merged = rrf([[10, 3], [99, 3]], k=0)
+    assert [score for _, score in merged] == [1.0, 1.0, 1.0]
+    assert [doc for doc, _ in merged] == [10, 99, 3]
 
 
-def make_chunk(n: int, title: str, text: str) -> Chunk:
-    return Chunk(f"38.300@j50#{n}", "38.300", "j50", str(n), title, title, 1, 1, text)
-
-
-CHUNKS = [
-    make_chunk(1, "Mobility", "A handover moves the UE to another cell. handover handover"),
-    make_chunk(2, "Paging", "The network pages the UE with paging messages. RRC_INACTIVE"),
-    make_chunk(3, "Access", "random access preamble. random access response"),
-]
+def test_rrf_equal_scores_and_ranks_fall_back_to_the_lower_index():
+    assert [d for d, _ in rrf([[9, 7], [4, 3]])] == [4, 9, 3, 7]
 
 
 @pytest.fixture
@@ -110,19 +90,6 @@ def test_searcher_checks_that_chunks_and_vectors_line_up():
         Searcher(CHUNKS, np.zeros((2, 3), dtype=np.float32))
 
 
-# ---------- loading from disk ----------
-
-
-def write_data(data_dir: Path, model_name: str = MODEL_NAME, ids=None):
-    write_jsonl(CHUNKS, chunks_path(data_dir, "38.300", "j50"))
-    save_vectors(
-        index_file(data_dir, "38.300", "j50"),
-        ids or [c.id for c in CHUNKS],
-        np.zeros((3, 3), dtype=np.float32),
-        model_name,
-    )
-
-
 def test_load_round_trip(tmp_path):
     write_data(tmp_path)
     loaded = Searcher.load(tmp_path, "38.300", "j50", model=FakeModel())
@@ -146,44 +113,112 @@ def test_load_refuses_a_stale_index(tmp_path):
         Searcher.load(tmp_path, "38.300", "j50")
 
 
+def test_load_refuses_an_index_when_a_chunk_text_changed_but_not_its_id(tmp_path):
+    changed = [replace(c, text="COMPLETELY DIFFERENT TEXT " + c.text) for c in CHUNKS]
+    write_data(tmp_path, indexed=changed)  # same ids, same count, other text
+    with pytest.raises(ValueError, match="different chunks"):
+        Searcher.load(tmp_path, "38.300", "j50")
+
+
+def test_fingerprint_changes_with_text_title_and_id_but_not_with_other_fields():
+    base = fingerprint(CHUNKS)
+    assert fingerprint(CHUNKS) == base
+    assert fingerprint([replace(CHUNKS[0], text="x"), *CHUNKS[1:]]) != base
+    assert fingerprint([replace(CHUNKS[0], title="x"), *CHUNKS[1:]]) != base
+    assert fingerprint([replace(CHUNKS[0], id="x"), *CHUNKS[1:]]) != base
+    assert fingerprint([replace(CHUNKS[0], path="x"), *CHUNKS[1:]]) == base  # path is not indexed
+
+
 def test_load_refuses_an_index_from_another_model(tmp_path):
     write_data(tmp_path, model_name="some/other-model")
     with pytest.raises(ValueError, match="some/other-model"):
         Searcher.load(tmp_path, "38.300", "j50")
 
 
-# ---------- command line ----------
+@pytest.mark.parametrize("question", ["", "   ", "???", "- _ -"])
+@pytest.mark.parametrize("method", ["bm25", "vector", "hybrid"])
+def test_a_question_without_words_is_an_error_for_every_method(searcher, question, method):
+    with pytest.raises(ValueError, match="no searchable words"):
+        searcher.search(question, method=method)
 
 
-def test_cli_index_then_search(tmp_path, monkeypatch, capsys):
-    write_jsonl(CHUNKS, chunks_path(tmp_path, "38.300", "j50"))
-    fake = FakeModel()
-    monkeypatch.setattr(specrag.cli, "load_model", lambda: fake)
-    monkeypatch.setattr(specrag.search, "load_model", lambda: fake)
-    base = ["--version", "j50", "--data-dir", str(tmp_path)]
-
-    assert main(["index", "38.300", *base]) == 0
-    assert "Embedded 3 chunks" in capsys.readouterr().out
-
-    assert main(["search", "38.300", "random access", "-k", "1", *base]) == 0
-    out = capsys.readouterr().out
-    assert out.startswith("1. [3] Access")
-    assert "random access preamble" in out
+def test_non_ascii_questions_can_be_searched(searcher):
+    searcher.search("π", method="bm25")  # no error: π is a word
 
 
-def test_cli_search_with_nothing_found(tmp_path, capsys):
-    write_data(tmp_path)
-    argv = ["search", "38.300", "zzzz", "--method", "bm25", "--version", "j50"]
-    assert main([*argv, "--data-dir", str(tmp_path)]) == 0
-    assert "No results." in capsys.readouterr().out
+def split_section_chunks():
+    return [
+        Chunk("a:1", "s", "v", "1", "Handover", "Handover", 1, 2, "handover one handover"),
+        Chunk("a:2", "s", "v", "1", "Handover", "Handover", 2, 2, "handover two handover"),
+        Chunk("b", "s", "v", "2", "Other", "Other", 1, 1, "handover once"),
+    ]
 
 
-def test_cli_search_before_ingest_is_a_clean_error(tmp_path, capsys):
-    argv = ["search", "38.300", "q", "--version", "j50", "--data-dir", str(tmp_path)]
-    assert main(argv) == 1
-    assert "specrag ingest" in capsys.readouterr().err
+def test_by_section_keeps_only_the_best_part_of_each_section():
+    searcher = Searcher(split_section_chunks(), np.zeros((3, 2), dtype=np.float32))
+    plain = searcher.search("handover", k=3, method="bm25")
+    collapsed = searcher.search("handover", k=3, method="bm25", by_section=True)
+    assert [h.chunk.id for h in plain] == ["a:1", "a:2", "b"]
+    assert [h.chunk.id for h in collapsed] == ["a:1", "b"]
 
 
-def test_cli_index_before_ingest_is_a_clean_error(tmp_path, capsys):
-    assert main(["index", "38.300", "--version", "j50", "--data-dir", str(tmp_path)]) == 1
-    assert "specrag ingest" in capsys.readouterr().err
+def test_by_section_still_returns_k_sections_when_parts_come_first():
+    searcher = Searcher(split_section_chunks(), np.zeros((3, 2), dtype=np.float32))
+    assert [h.chunk.section for h in searcher.search("handover", k=2, by_section=True, method="bm25")] == [
+        "1",
+        "2",
+    ]
+
+
+def test_k_larger_than_the_candidate_pool_is_honoured():
+    many = [make_chunk(n, f"T{n}", "common word") for n in range(CANDIDATES + 30)]
+    searcher = Searcher(many, np.zeros((len(many), 2), dtype=np.float32))
+    assert len(searcher.search("common", k=CANDIDATES + 20, method="bm25")) == CANDIDATES + 20
+
+
+@pytest.mark.parametrize("method", ["bm25", "vector", "hybrid"])
+def test_k_limits_the_number_of_hits(searcher, method):
+    assert len(searcher.search("handover paging random", k=1, method=method)) == 1
+    assert len(searcher.search("handover paging random", k=2, method=method)) == 2
+
+
+def test_vector_method_does_not_run_bm25(searcher, monkeypatch):
+    monkeypatch.setattr(searcher.bm25, "top", lambda *a: pytest.fail("bm25 ran"))
+    assert searcher.search("paging", method="vector")
+
+
+def test_hybrid_still_returns_vector_hits_when_bm25_finds_nothing(searcher):
+    assert len(searcher.search("zzzz", k=3, method="hybrid")) == 3
+
+
+def test_search_passes_the_question_unchanged_with_the_prefix(searcher):
+    seen = []
+    original = searcher._model.encode
+    searcher._model.encode = lambda text, **kw: (seen.append(text), original(text, **kw))[1]
+    searcher.search("Paging Q", method="vector")
+    assert seen == [QUERY_PREFIX + "Paging Q"]
+
+
+def test_title_is_indexed_by_both_methods(tmp_path):
+    chunks = [
+        Chunk("1", "s", "v", "1", "Other", "Other", 1, 1, "x"),
+        Chunk("2", "s", "v", "2", "Handover", "Handover", 1, 1, "x"),
+    ]
+    build_index(chunks, FakeModel(), tmp_path / "i.npz")
+    s = Searcher(chunks, np.load(tmp_path / "i.npz")["vectors"], FakeModel())
+    assert s.search("handover", k=1, method="vector")[0].chunk.section == "2"
+    assert s.search("handover", k=1, method="bm25")[0].chunk.section == "2"
+
+
+def test_build_index_reports_chunks_too_long_for_the_model(tmp_path):
+    class Short(FakeModel):
+        max_seq_length = 3
+        tokenizer = staticmethod(lambda text: {"input_ids": text.split()})
+
+    too_long = build_index(CHUNKS, Short(), tmp_path / "i.npz")
+    assert too_long == [c.id for c in CHUNKS]  # every test chunk has more than 3 words
+    assert build_index(CHUNKS, FakeModel(), tmp_path / "j.npz") == []
+
+
+def test_index_file_location(tmp_path):
+    assert index_file(tmp_path, "38.300", "j50") == tmp_path / "index" / "38300-j50.npz"

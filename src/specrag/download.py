@@ -17,15 +17,23 @@ class DownloadError(Exception):
     """The spec could not be downloaded. The message says why, in plain words."""
 
 
-def spec_url(spec: str, version: str) -> str:
-    """Build the archive URL, e.g. ("38.300", "j50") -> .../38_series/38.300/38300-j50.zip."""
+def check_spec_version(spec: str, version: str) -> tuple[str, str]:
+    """Validate a spec number and version code. Returns (series, number), e.g. ("38", "300").
+
+    Every command calls this first, so odd input (such as "../x") never reaches a file path.
+    """
     # fullmatch (not match + "$"): "$" would also accept a trailing newline.
     match = SPEC_RE.fullmatch(spec)
     if not match:
         raise ValueError(f"Spec number must look like '38.300', got {spec!r}")
     if not VERSION_RE.fullmatch(version):
         raise ValueError(f"Version must be 3 lowercase letters/digits like 'j50', got {version!r}")
-    series, number = match.groups()
+    return match.groups()
+
+
+def spec_url(spec: str, version: str) -> str:
+    """Build the archive URL, e.g. ("38.300", "j50") -> .../38_series/38.300/38300-j50.zip."""
+    series, number = check_spec_version(spec, version)
     return f"{ARCHIVE}/{series}_series/{spec}/{series}{number}-{version}.zip"
 
 

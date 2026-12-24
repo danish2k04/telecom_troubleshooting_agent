@@ -1,5 +1,6 @@
 """Hybrid search: BM25 (keywords) + embeddings (meaning), merged with Reciprocal Rank Fusion."""
 
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,11 +13,12 @@ from specrag.embed import (
     load_model,
     load_vectors,
     save_vectors,
+    too_long_for_model,
     top_k,
 )
 
 RRF_K = 60  # the usual constant: a hit at rank r earns 1 / (RRF_K + r)
-CANDIDATES = 50  # how many hits each method contributes before they are merged
+CANDIDATES = 100  # at least this many hits per method are fetched before they are merged
 METHODS = ("hybrid", "bm25", "vector")
 
 
@@ -24,12 +26,15 @@ def rrf(rankings: list[list[int]], k: int = RRF_K) -> list[tuple[int, float]]:
     """Merge several best-first lists of document indexes. Returns (index, score), best first.
 
     Only ranks are used, because BM25 scores and cosine similarities are on different scales.
+    Equal scores are ordered by the best rank the document had in any list, then by index.
     """
     scores: dict[int, float] = {}
+    best_rank: dict[int, int] = {}
     for ranking in rankings:
         for rank, doc in enumerate(ranking, start=1):
             scores[doc] = scores.get(doc, 0.0) + 1 / (k + rank)
-    return sorted(scores.items(), key=lambda pair: (-pair[1], pair[0]))
+            best_rank[doc] = min(best_rank.get(doc, rank), rank)
+    return sorted(scores.items(), key=lambda pair: (-pair[1], best_rank[pair[0]], pair[0]))
 
 
 def index_file(data_dir: Path, spec: str, version: str) -> Path:
@@ -37,10 +42,23 @@ def index_file(data_dir: Path, spec: str, version: str) -> Path:
     return data_dir / "index" / f"{spec.replace('.', '')}-{version}.npz"
 
 
-def build_index(chunks: list[Chunk], model, path: Path, model_name: str = MODEL_NAME) -> None:
-    """Embed every chunk once and save the vectors, so searching never re-embeds them."""
-    vectors = embed_passages(model, [search_text(c) for c in chunks])
-    save_vectors(path, [c.id for c in chunks], vectors, model_name)
+def fingerprint(chunks: list[Chunk]) -> str:
+    """A hash of every chunk's id and indexed text: it changes if any text changes."""
+    digest = hashlib.sha256()
+    for c in chunks:
+        digest.update(f"{c.id}\x1f{search_text(c)}\x1e".encode())
+    return digest.hexdigest()
+
+
+def build_index(chunks: list[Chunk], model, path: Path) -> list[str]:
+    """Embed every chunk once and save the vectors, so searching never re-embeds them.
+
+    Returns the ids of chunks too long for the model: it silently ignores their end.
+    """
+    texts = [search_text(c) for c in chunks]
+    vectors = embed_passages(model, texts)
+    save_vectors(path, [c.id for c in chunks], vectors, MODEL_NAME, fingerprint(chunks))
+    return [chunks[i].id for i in too_long_for_model(model, texts)]
 
 
 @dataclass(frozen=True)
@@ -62,41 +80,44 @@ class Searcher:
     def load(cls, data_dir: Path, spec: str, version: str, model=None) -> "Searcher":
         chunks_file = chunks_path(data_dir, spec, version)
         vectors_path = index_file(data_dir, spec, version)
+        rebuild = f"Run: specrag index {spec} --version {version}"
         if not chunks_file.exists():
             raise ValueError(
                 f"No chunks at {chunks_file}. Run: specrag ingest {spec} --version {version}"
             )
         if not vectors_path.exists():
-            raise ValueError(
-                f"No index at {vectors_path}. Run: specrag index {spec} --version {version}"
-            )
+            raise ValueError(f"No index at {vectors_path}. {rebuild}")
         chunks = list(read_jsonl(chunks_file))
-        ids, vectors, model_name = load_vectors(vectors_path)
-        if ids != [c.id for c in chunks]:
+        stored = load_vectors(vectors_path)
+        if stored.ids != [c.id for c in chunks] or stored.fingerprint != fingerprint(chunks):
+            raise ValueError(f"The index {vectors_path} was built from different chunks. {rebuild}")
+        if stored.model_name != MODEL_NAME:
             raise ValueError(
-                f"The index {vectors_path} was built from different chunks. "
-                f"Run: specrag index {spec} --version {version}"
+                f"The index was built with {stored.model_name}, but this code uses "
+                f"{MODEL_NAME}. {rebuild}"
             )
-        if model_name != MODEL_NAME:
-            raise ValueError(
-                f"The index was built with {model_name}, but this code uses {MODEL_NAME}. "
-                f"Run: specrag index {spec} --version {version}"
-            )
-        return cls(chunks, vectors, model)
+        return cls(chunks, stored.vectors, model)
 
     def _get_model(self):
         if self._model is None:
             self._model = load_model()  # slow, so only when a vector search needs it
         return self._model
 
-    def search(self, question: str, k: int = 5, method: str = "hybrid") -> list[Hit]:
+    def search(
+        self, question: str, k: int = 5, method: str = "hybrid", by_section: bool = False
+    ) -> list[Hit]:
+        """The k best chunks. With by_section, a section appears at most once (its best part)."""
         if method not in METHODS:
             raise ValueError(f"method must be one of {METHODS}, got {method!r}")
         if k < 1:
             raise ValueError(f"k must be at least 1, got {k}")
-        bm25_hits = self.bm25.top(tokenize(question), CANDIDATES) if method != "vector" else []
+        query = tokenize(question)
+        if not query:
+            raise ValueError("The question has no searchable words (letters or digits)")
+        pool = max(CANDIDATES, k)
+        bm25_hits = self.bm25.top(query, pool) if method != "vector" else []
         vector_hits = (
-            top_k(self.vectors, embed_query(self._get_model(), question), CANDIDATES)
+            top_k(self.vectors, embed_query(self._get_model(), question), pool)
             if method != "bm25"
             else []
         )
@@ -106,4 +127,13 @@ class Searcher:
             ranked = vector_hits
         else:
             ranked = rrf([[i for i, _ in bm25_hits], [i for i, _ in vector_hits]])
-        return [Hit(self.chunks[i], score) for i, score in ranked[:k]]
+        hits = [Hit(self.chunks[i], score) for i, score in ranked]
+        if by_section:
+            first_parts: list[Hit] = []
+            seen: set[str] = set()
+            for hit in hits:
+                if hit.chunk.section not in seen:
+                    seen.add(hit.chunk.section)
+                    first_parts.append(hit)
+            hits = first_parts
+        return hits[:k]
