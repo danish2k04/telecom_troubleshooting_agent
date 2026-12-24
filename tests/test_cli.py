@@ -9,7 +9,15 @@ import pytest
 
 import specrag.cli
 import specrag.search
-from helpers import CHUNKS, REAL_DOCX, FakeModel, build_fixture, needs_real_spec, write_data
+from helpers import (
+    CHUNKS,
+    REAL_DOCX,
+    FakeModel,
+    FakeOllama,
+    build_fixture,
+    needs_real_spec,
+    write_data,
+)
 from specrag import cli
 from specrag.chunk import Chunk, chunks_path, read_jsonl, write_jsonl
 from specrag.cli import main
@@ -291,3 +299,73 @@ def test_cli_eval_before_index_is_a_clean_error(tmp_path, capsys):
     (tmp_path / "index" / "38300-j50.npz").unlink()
     assert main(eval_argv(tmp_path, path)) == 1
     assert "specrag index" in capsys.readouterr().err
+
+
+# ---------- ask ----------
+
+
+@pytest.fixture
+def ollama():
+    fake = FakeOllama()
+    yield fake
+    fake.stop()
+
+
+def ask_argv(tmp_path, url, question="paging"):
+    return ["ask", "38.300", question, "--version", "j50", "--data-dir", str(tmp_path),
+            "--ollama-url", url]
+
+
+def say(ollama, text):
+    ollama.body = json.dumps({"message": {"role": "assistant", "content": text}})
+
+
+def test_cli_ask_prints_the_answer_and_the_retrieved_sections(tmp_path, monkeypatch, capsys, ollama):
+    monkeypatch.setattr(specrag.search, "load_model", FakeModel)
+    write_data(tmp_path)
+    say(ollama, "The network pages the UE [§2].")
+    assert main(ask_argv(tmp_path, ollama.url)) == 0
+    captured = capsys.readouterr()
+    assert captured.out.startswith("The network pages the UE [§2].")
+    assert "* §2 Paging" in captured.out
+    assert captured.err == ""  # a good answer produces no warnings
+
+
+def test_cli_ask_warns_on_stderr_about_a_fabricated_citation(tmp_path, monkeypatch, capsys, ollama):
+    monkeypatch.setattr(specrag.search, "load_model", FakeModel)
+    write_data(tmp_path)
+    say(ollama, "It is so [§99.9].")
+    assert main(ask_argv(tmp_path, ollama.url)) == 0  # still shown, but flagged
+    assert "warning: the answer cites sections it was not given: 99.9" in capsys.readouterr().err
+
+
+def test_cli_ask_warns_when_the_answer_cites_nothing(tmp_path, monkeypatch, capsys, ollama):
+    monkeypatch.setattr(specrag.search, "load_model", FakeModel)
+    write_data(tmp_path)
+    say(ollama, "Paging exists.")
+    assert main(ask_argv(tmp_path, ollama.url)) == 0
+    assert "makes claims but cites no section" in capsys.readouterr().err
+
+
+def test_cli_ask_passes_model_and_k_to_the_model(tmp_path, monkeypatch, capsys, ollama):
+    monkeypatch.setattr(specrag.search, "load_model", FakeModel)
+    write_data(tmp_path)
+    say(ollama, "x [§2]")
+    argv = [*ask_argv(tmp_path, ollama.url, "handover paging random"), "--model", "m:2", "-k", "1"]
+    assert main(argv) == 0
+    _, payload = ollama.requests[0]
+    assert payload["model"] == "m:2"
+    assert payload["messages"][1]["content"].count("[§") == 1  # one source section only
+
+
+def test_cli_ask_with_ollama_down_is_a_clean_error(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(specrag.search, "load_model", FakeModel)
+    write_data(tmp_path)
+    assert main(ask_argv(tmp_path, "http://127.0.0.1:9")) == 1
+    assert "Could not reach Ollama" in capsys.readouterr().err
+
+
+def test_cli_ask_before_index_is_a_clean_error(tmp_path, capsys, ollama):
+    assert main(ask_argv(tmp_path, ollama.url)) == 1
+    assert "specrag ingest" in capsys.readouterr().err
+    assert ollama.requests == []

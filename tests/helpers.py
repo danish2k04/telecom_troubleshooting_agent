@@ -1,5 +1,9 @@
 """Shared test helpers: a synthetic spec .docx, the real-spec switch and a fake embedding model."""
 
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +18,6 @@ from specrag.embed import MODEL_NAME, save_vectors
 from specrag.search import fingerprint, index_file
 
 M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
-
 
 EXTRA_STYLES = [
     "toc 1", "toc 2", "toc 3", "toc 8", "B1", "B2", "B3", "NO", "EX", "EW", "FP", "TH", "TF",
@@ -213,3 +216,35 @@ def write_data(data_dir: Path, model_name: str = MODEL_NAME, ids=None, indexed=C
         model_name,
         fingerprint(indexed),
     )
+
+
+class FakeOllama:
+    """A tiny local web server that answers like Ollama (or misbehaves on purpose)."""
+
+    def __init__(self):
+        self.status = 200
+        self.body = json.dumps({"message": {"role": "assistant", "content": "  An answer [§9.2.5]. "}})
+        self.delay = 0.0
+        self.requests = []  # (path, parsed JSON body)
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                size = int(self.headers["Content-Length"])
+                fake.requests.append((self.path, json.loads(self.rfile.read(size))))
+                time.sleep(fake.delay)
+                self.send_response(fake.status)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(fake.body.encode("utf-8"))
+
+            def log_message(self, *args):  # keep the test output quiet
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()

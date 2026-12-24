@@ -1,4 +1,4 @@
-"""Command-line interface: `specrag ingest | index | search | eval`."""
+"""Command-line interface: `specrag ingest | index | search | ask | eval`."""
 
 import argparse
 import statistics
@@ -6,6 +6,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from specrag.answer import DEFAULT_MODEL, OLLAMA_URL, answer_question, format_answer
 from specrag.chunk import Chunk, chunks_path, read_jsonl, write_jsonl
 from specrag.download import DownloadError, check_spec_version, download_spec
 from specrag.embed import MODEL_NAME, load_model
@@ -89,6 +90,21 @@ def search(args: argparse.Namespace) -> int:
     return 0
 
 
+def ask(args: argparse.Namespace) -> int:
+    """Answer a question from the spec with a local model, citing sections."""
+    check_spec_version(args.spec, args.version)
+    if hasattr(sys.stdout, "reconfigure"):  # answers contain "§"
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    searcher = Searcher.load(args.data_dir, args.spec, args.version)
+    answer = answer_question(
+        searcher, args.question, k=args.k, model=args.model, base_url=args.ollama_url
+    )
+    print(format_answer(answer))
+    for problem in answer.report.problems:
+        print(f"warning: the answer {problem}", file=sys.stderr)
+    return 0
+
+
 def run_eval(args: argparse.Namespace) -> int:
     """Run the test set through every search method and print the metrics."""
     check_spec_version(args.spec, args.version)
@@ -152,6 +168,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--method", choices=METHODS, default="hybrid", help="default: hybrid")
     p.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")
     p.set_defaults(func=search)
+
+    p = commands.add_parser("ask", help="answer a question from the spec, citing sections (Ollama)")
+    p.add_argument("spec", help="spec number, e.g. 38.300")
+    p.add_argument("question", help="the question, in quotes")
+    p.add_argument("--version", required=True, help="archive version code, e.g. j50")
+    p.add_argument("-k", type=int, default=5, help="sections to give the model (default 5)")
+    p.add_argument("--model", default=DEFAULT_MODEL, help=f"Ollama model (default {DEFAULT_MODEL})")
+    p.add_argument("--ollama-url", default=OLLAMA_URL, help=f"default: {OLLAMA_URL}")
+    p.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")
+    p.set_defaults(func=ask)
 
     p = commands.add_parser("eval", help="measure how well each search method finds the answers")
     p.add_argument("spec", help="spec number, e.g. 38.300")
