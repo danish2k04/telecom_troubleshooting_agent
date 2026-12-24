@@ -225,18 +225,24 @@ class FakeOllama:
         self.status = 200
         self.body = json.dumps({"message": {"role": "assistant", "content": "  An answer [§9.2.5]. "}})
         self.delay = 0.0
+        self.responder = None  # optional: a function (request payload) -> reply text
         self.requests = []  # (path, parsed JSON body)
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 size = int(self.headers["Content-Length"])
-                fake.requests.append((self.path, json.loads(self.rfile.read(size))))
+                payload = json.loads(self.rfile.read(size))
+                fake.requests.append((self.path, payload))
                 time.sleep(fake.delay)
+                body = fake.body
+                if fake.responder is not None:
+                    reply = {"message": {"role": "assistant", "content": fake.responder(payload)}}
+                    body = json.dumps(reply)
                 self.send_response(fake.status)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
-                self.wfile.write(fake.body.encode("utf-8"))
+                self.wfile.write(body.encode("utf-8"))
 
             def log_message(self, *args):  # keep the test output quiet
                 pass

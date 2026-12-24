@@ -10,7 +10,7 @@ Citation-grounded question answering over 3GPP specifications (starting with TS 
 | 2 | Search: embeddings + BM25, hybrid | Done |
 | 3 | Test set + retrieval metrics | Done |
 | 4 | LLM answers with citations | Done |
-| 5 | Answer evaluation | Not started |
+| 5 | Answer evaluation | Done |
 | 6 | Experiments | Not started |
 | 7 | API, UI, Docker, CI | Not started |
 | 8 | README and demo | Not started |
@@ -25,6 +25,8 @@ py -3.12 -m venv .venv
 .venv\Scripts\specrag search 38.300 "how is paging done in RRC_INACTIVE?" --version j50
 .venv\Scripts\specrag ask 38.300 "How long does the UE keep a Successful PSCell report?" --version j50
 .venv\Scripts\specrag eval 38.300 --version j50      # hit@k and MRR for each search method
+.venv\Scripts\specrag eval-answers 38.300 --version j50   # asks the model every test question
+.venv\Scripts\specrag judge 38.300 --version j50     # grades the saved answers (needs qwen2.5:7b)
 .venv\Scripts\pytest -q
 .venv\Scripts\ruff check .
 ```
@@ -111,6 +113,46 @@ stderr when the answer cites a section it was not given, or makes claims without
 
 What the citation check does and does not do: it compares the sections cited with the sections the
 model was given. It cannot tell whether a cited section really supports the claim next to it.
+
+## Step 5: how good are the answers?
+
+`specrag eval-answers` asks `llama3.1:8b` all 126 test questions (5 sections each) and saves every
+answer. A second run produced word-for-word identical answers on this machine.
+
+**Where answers come from.** The report splits each question by whether the answer text was in what
+the model was given:
+
+| Given to the model | n | refused | cited the right section | cited only others |
+|---|---|---|---|---|
+| answer text present | 101 | 2 | **97** | 1 (+1 with no citation) |
+| right section, wrong half of it | 8 | 4 | 3 | 1 |
+| right section not retrieved | 17 | 12 | 0 | 5 |
+
+The model never cited a section it was not given (0 of 126). Four of the six refusals despite a
+retrieved section were correct behaviour: the long section's relevant half had not been sent. Section-level
+hit@k from step 3 therefore overstates how often the answer text reaches the model.
+
+**Hand labels.** I read all 126 answers against the reference sentence and the cited text
+(`testset/labels-38300-j50-llama3.1-8b-k5.jsonl`): 97 correct, 6 partial, 4 wrong, 19 refused; 8
+answers are not supported by the section they cite. "Cited the right section" is a generous measure:
+100 answers pass it, but only 92 of those are fully correct and supported. Five of the eight
+unsupported answers pass it, for example one that says "one tag" and cites a handover section that
+never mentions tags.
+
+**Automatic judges, measured against those labels** (`specrag judge`):
+
+| Judge | Finds bad answers | Cost of that |
+|---|---|---|
+| `qwen2.5:7b` as correctness judge | 9 of 10 partial/wrong | calls 30 of 97 correct answers partial |
+| `qwen2.5:7b` as support judge | 3 of 8 unsupported | 8 false alarms on 98 supported answers |
+| word overlap: reference found in the answer | AUC 0.85 | no model, repeatable |
+| word overlap: answer words not in its sources | AUC 0.80 | no model, repeatable |
+
+When the LLM judge says "correct" it is right 64 times out of 65, but it is too strict to be used as
+the grade, and "always supported" would agree with the labels 92% of the time, so its support verdicts
+are not trusted. Only 10 answers are partial or wrong and 8 unsupported, so every number in this table
+rests on very few examples. The hand labels are the reference; the overlap scores are the automatic
+signal to compare configurations with, and a change that moves answers should be re-labelled by hand.
 
 ## Known limitations
 

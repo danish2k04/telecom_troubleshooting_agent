@@ -1,4 +1,4 @@
-"""Command-line interface: `specrag ingest | index | search | ask | eval`."""
+"""Command-line interface: `specrag ingest | index | search | ask | eval | eval-answers | judge`."""
 
 import argparse
 import statistics
@@ -10,7 +10,27 @@ from specrag.answer import DEFAULT_MODEL, OLLAMA_URL, answer_question, format_an
 from specrag.chunk import Chunk, chunks_path, read_jsonl, write_jsonl
 from specrag.download import DownloadError, check_spec_version, download_spec
 from specrag.embed import MODEL_NAME, load_model
-from specrag.evaluation import check_evidence, format_report, load_questions, run_all
+from specrag.evaluation import (
+    answers_path,
+    check_evidence,
+    format_answer_report,
+    format_report,
+    load_answers,
+    load_questions,
+    run_all,
+    run_answers,
+)
+from specrag.judge import (
+    JUDGE_MODEL,
+    check_labels_match,
+    format_agreement,
+    format_judged_summary,
+    format_overlap_report,
+    judge_answers,
+    judge_path,
+    load_labels,
+    overlap_scores,
+)
 from specrag.parse import MAX_WORDS, Section, parse_docx, sections_to_chunks
 from specrag.search import CANDIDATES, METHODS, RRF_K, Searcher, build_index, index_file
 
@@ -105,8 +125,8 @@ def ask(args: argparse.Namespace) -> int:
     return 0
 
 
-def run_eval(args: argparse.Namespace) -> int:
-    """Run the test set through every search method and print the metrics."""
+def load_checked_testset(args: argparse.Namespace):
+    """The test questions and the searcher, after checking the questions match the chunks."""
     check_spec_version(args.spec, args.version)
     testset = args.testset or Path("testset") / f"{args.spec.replace('.', '')}-{args.version}.jsonl"
     if not testset.exists():
@@ -117,6 +137,72 @@ def run_eval(args: argparse.Namespace) -> int:
     if problems:
         shown = "\n  ".join(problems[:5])
         raise ValueError(f"The test set does not match these chunks ({len(problems)}):\n  {shown}")
+    return questions, searcher
+
+
+def run_eval_answers(args: argparse.Namespace) -> int:
+    """Ask the model every test question, save the answers and report where they came from."""
+    questions, searcher = load_checked_testset(args)
+    if args.limit is not None:
+        questions = questions[: args.limit]
+    path = answers_path(args.data_dir, args.spec, args.version, args.model, args.k)
+    records = run_answers(
+        searcher,
+        questions,
+        path,
+        model=args.model,
+        k=args.k,
+        base_url=args.ollama_url,
+        progress=lambda message: print(message, file=sys.stderr),
+    )
+    print(f"Answers are saved in {path}")
+    print(format_answer_report(records, args.model, args.k))
+    return 0
+
+
+def run_judge(args: argparse.Namespace) -> int:
+    """Grade the saved answers with a second model and compare it with the human labels."""
+    questions, searcher = load_checked_testset(args)
+    answers_file = answers_path(args.data_dir, args.spec, args.version, args.model, args.k)
+    if not answers_file.exists():
+        raise ValueError(
+            f"No answers at {answers_file}. Run first: specrag eval-answers {args.spec} "
+            f"--version {args.version} --model {args.model} -k {args.k}"
+        )
+    records = load_answers(answers_file)
+    by_id = {q.id: q for q in questions}
+    records = [r for r in records if r.id in by_id]
+    judgements = judge_answers(
+        records,
+        by_id,
+        searcher,
+        judge_path(args.data_dir, answers_file, args.judge_model),
+        k=args.k,
+        model=args.judge_model,
+        base_url=args.ollama_url,
+        progress=lambda message: print(message, file=sys.stderr),
+    )
+    print(format_judged_summary(records, judgements, args.model, args.judge_model))
+    labels_file = args.labels or default_labels_path(args)
+    labels = load_labels(labels_file) if labels_file.exists() else {}
+    check_labels_match(records, labels)
+    print()
+    print(format_overlap_report(overlap_scores(records, by_id, searcher, args.k), labels))
+    if labels:
+        print()
+        print(format_agreement(judgements, labels, args.judge_model))
+    return 0
+
+
+def default_labels_path(args: argparse.Namespace) -> Path:
+    """testset/labels-38300-j50-llama3.1-8b-k5.jsonl: next to the test set."""
+    stem = answers_path(Path("."), args.spec, args.version, args.model, args.k).stem
+    return Path("testset") / f"labels-{stem}.jsonl"
+
+
+def run_eval(args: argparse.Namespace) -> int:
+    """Run the test set through every search method and print the metrics."""
+    questions, searcher = load_checked_testset(args)
     print(
         f"{args.spec} {args.version} | {len(questions)} questions | model {MODEL_NAME} | "
         f"RRF_K {RRF_K} | candidates {CANDIDATES} | each section counts once (its best part)"
@@ -185,6 +271,32 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--testset", type=Path, help="default: ./testset/<spec>-<version>.jsonl")
     p.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")
     p.set_defaults(func=run_eval)
+
+    p = commands.add_parser(
+        "eval-answers", help="ask the model every test question and report where answers came from"
+    )
+    p.add_argument("spec", help="spec number, e.g. 38.300")
+    p.add_argument("--version", required=True, help="archive version code, e.g. j50")
+    p.add_argument("--testset", type=Path, help="default: ./testset/<spec>-<version>.jsonl")
+    p.add_argument("-k", type=int, default=5, help="sections to give the model (default 5)")
+    p.add_argument("--model", default=DEFAULT_MODEL, help=f"Ollama model (default {DEFAULT_MODEL})")
+    p.add_argument("--ollama-url", default=OLLAMA_URL, help=f"default: {OLLAMA_URL}")
+    p.add_argument("--limit", type=int, help="only the first N questions (for a quick trial)")
+    p.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")
+    p.set_defaults(func=run_eval_answers)
+
+    p = commands.add_parser("judge", help="grade saved answers with a second model")
+    p.add_argument("spec", help="spec number, e.g. 38.300")
+    p.add_argument("--version", required=True, help="archive version code, e.g. j50")
+    p.add_argument("--testset", type=Path, help="default: ./testset/<spec>-<version>.jsonl")
+    p.add_argument("--labels", type=Path, help="human labels (default: next to the test set)")
+    p.add_argument("-k", type=int, default=5, help="k the answers were made with (default 5)")
+    p.add_argument("--model", default=DEFAULT_MODEL, help="the model that wrote the answers")
+    p.add_argument("--judge-model", default=JUDGE_MODEL, help=f"default {JUDGE_MODEL}")
+    p.add_argument("--ollama-url", default=OLLAMA_URL, help=f"default: {OLLAMA_URL}")
+    p.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")
+    p.set_defaults(func=run_judge)
+
     return parser
 
 

@@ -3,23 +3,29 @@ from pathlib import Path
 
 import pytest
 
-from helpers import CHUNKS, FakeModel
+from helpers import CHUNKS, FakeModel, FakeOllama
+from specrag.answer import LLMError
 from specrag.chunk import Chunk, chunks_path, read_jsonl, search_text
 from specrag.embed import embed_passages
 from specrag.evaluation import (
     PARAPHRASE_MAX_OVERLAP,
     STYLES,
+    AnswerRecord,
     Question,
     Result,
+    answers_path,
     check_evidence,
     evaluate,
+    format_answer_report,
     format_report,
     hit_at_k,
+    load_answers,
     load_questions,
     overlap,
     recall_at_k,
     reciprocal_rank,
     run_all,
+    run_answers,
     run_method,
     summarize,
 )
@@ -401,3 +407,169 @@ def test_format_report_skips_a_style_with_no_questions():
 
 def test_run_all_uses_the_reporting_order(searcher):
     assert list(run_all(searcher, QUESTIONS, depth=2)) == ["bm25", "vector", "hybrid"]
+
+
+# ---------- evaluating the model's answers ----------
+
+
+def record(
+    id_="q1",
+    gold=("2",),
+    retrieved=("1", "2"),
+    cited=("2",),
+    refused=False,
+    style="keyword",
+    evidence_in_context=True,
+    contradictory=False,
+):
+    unknown = tuple(s for s in cited if s not in retrieved)
+    return AnswerRecord(
+        id_, style, "?", gold, "text", retrieved, cited, unknown, refused,
+        contradictory, evidence_in_context,
+    )  # fmt: skip
+
+
+def test_the_four_outcomes_of_an_answer():
+    assert record(cited=("2",)).outcome == "cited_gold"
+    assert record(cited=("1",)).outcome == "cited_other"
+    assert record(cited=()).outcome == "uncited"
+    assert record(cited=(), refused=True).outcome == "refused"
+    assert record(cited=("2",), refused=True).outcome == "refused"  # a refusal wins
+
+
+def test_gold_retrieved_and_cited_gold_use_any_of_several_gold_sections():
+    r = record(gold=("5", "2"), retrieved=("1", "2"), cited=("1", "2"))
+    assert r.gold_retrieved and r.cited_gold
+    assert not record(gold=("9",), retrieved=("1", "2")).gold_retrieved
+
+
+def test_answers_path_makes_the_model_name_safe_for_a_file_name(tmp_path):
+    path = answers_path(tmp_path, "38.300", "j50", "llama3.1:8b", 5)
+    assert path == tmp_path / "answers" / "38300-j50-llama3.1-8b-k5.jsonl"
+    assert answers_path(tmp_path, "38.300", "j50", "org/m:latest", 3).name == (
+        "38300-j50-org-m-latest-k3.jsonl"
+    )
+
+
+@pytest.fixture
+def ollama():
+    fake = FakeOllama()
+    fake.body = json.dumps({"message": {"role": "assistant", "content": "It is so [§2]."}})
+    yield fake
+    fake.stop()
+
+
+def test_run_answers_saves_one_record_per_question(searcher, ollama, tmp_path):
+    path = tmp_path / "answers" / "a.jsonl"  # the folder does not exist yet
+    messages = []
+    records = run_answers(searcher, QUESTIONS[:3], path, base_url=ollama.url, progress=messages.append)
+    assert [r.id for r in records] == ["q1", "q2", "q3"]
+    assert records[1].gold == ("2",) and records[1].cited == ("2",) and records[1].style == "paraphrase"
+    assert records[1].retrieved[0] == "2" and records[1].text == "It is so [§2]."
+    assert len(path.read_text(encoding="utf-8").splitlines()) == 3
+    assert load_answers(path) == records  # saved and loaded identically
+    assert messages[0].startswith("1/3 q1:") and len(messages) == 3
+
+
+def test_run_answers_does_not_ask_again_for_answers_already_saved(searcher, ollama, tmp_path):
+    path = tmp_path / "a.jsonl"
+    run_answers(searcher, QUESTIONS[:2], path, base_url=ollama.url)
+    assert len(ollama.requests) == 2
+    run_answers(searcher, QUESTIONS[:3], path, base_url=ollama.url)
+    assert len(ollama.requests) == 3  # only q3 was new
+    run_answers(searcher, QUESTIONS[:3], path, base_url=ollama.url)
+    assert len(ollama.requests) == 3  # nothing new at all
+
+
+def test_a_failure_part_way_keeps_the_earlier_answers_and_a_rerun_continues(
+    searcher, ollama, tmp_path
+):
+    path = tmp_path / "a.jsonl"
+    run_answers(searcher, QUESTIONS[:1], path, base_url=ollama.url)
+    ollama.status = 500
+    with pytest.raises(LLMError, match="HTTP 500"):
+        run_answers(searcher, QUESTIONS, path, base_url=ollama.url)
+    assert [r.id for r in load_answers(path)] == ["q1"]  # nothing lost
+    ollama.status = 200
+    asked_before = len(ollama.requests)
+    records = run_answers(searcher, QUESTIONS, path, base_url=ollama.url)
+    assert [r.id for r in records] == ["q1", "q2", "q3", "q4"]
+    assert len(ollama.requests) - asked_before == 3  # q1 was not repeated
+
+
+def test_run_answers_passes_model_and_k_to_the_model(searcher, ollama, tmp_path):
+    run_answers(searcher, QUESTIONS[:1], tmp_path / "a.jsonl", model="m:7", k=1, base_url=ollama.url)
+    _, payload = ollama.requests[0]
+    assert payload["model"] == "m:7"
+    assert payload["messages"][1]["content"].count("[§") == 1
+
+
+def test_a_bad_line_in_a_saved_answers_file_names_the_line(tmp_path):
+    path = tmp_path / "a.jsonl"
+    path.write_text(json.dumps({"id": "q1", "evidence_in_context": True}) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"a\.jsonl:1: bad answer line"):
+        load_answers(path)
+
+
+def test_answer_report_separates_retrieval_failures_from_model_failures():
+    records = [
+        record("a", cited=("2",)),  # gold retrieved, cited it
+        record("b", cited=("2",)),
+        record("c", cited=("1",)),  # gold retrieved, cited another section
+        record("d", cited=(), refused=True),  # gold retrieved, refused
+        record("e", retrieved=("1",), cited=(), refused=True, evidence_in_context=False),  # gold missing, refused
+        record("f", retrieved=("1",), cited=("1",), style="paraphrase", evidence_in_context=False),  # gold missing, answered
+        record("g", cited=("9",), style="paraphrase"),  # cites a section it was not given
+        record("h", cited=(), refused=True, evidence_in_context=False),  # wrong part, refused
+        record("i", cited=("2",), contradictory=True),  # answered but also says "not found"
+    ]
+    report = format_answer_report(records, "m:1", 2)
+    assert "Answers by m:1 with k=2 sections given (9 questions)" in report
+    all_block = report.split("== keyword")[0]
+
+    def numbers(label):
+        row = next(x for x in all_block.splitlines() if x.startswith(label))
+        return [int(x) for x in row.split()[-5:]]  # n, refused, cited gold, cited other, no cite
+
+    assert numbers("answer text given") == [6, 1, 3, 2, 0]
+    assert numbers("right section, wrong part") == [1, 1, 0, 0, 0]
+    assert numbers("gold not retrieved") == [2, 1, 0, 1, 0]
+    assert "citing a section the model was not given: 1 (g)" in report
+    assert "also say it is not in the sources: 1 (i)" in report
+    assert "== keyword (7 questions) ==" in report and "== paraphrase (2 questions) ==" in report
+
+
+def test_context_tells_apart_a_missing_section_from_the_wrong_part_of_the_right_one():
+    assert record().context == "answer text given"
+    assert record(evidence_in_context=False).context == "right section, wrong part"
+    assert record(retrieved=("1",), evidence_in_context=False).context == "gold not retrieved"
+
+
+def test_answers_saved_by_an_older_version_ask_for_a_rerun(tmp_path):
+    path = tmp_path / "old.jsonl"
+    old = {"id": "q1", "style": "keyword", "question": "?", "gold": ["1"], "text": "t",
+           "retrieved": ["1"], "cited": [], "unknown": [], "refused": True}
+    path.write_text(json.dumps(old) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="older version; delete the file"):
+        load_answers(path)
+
+
+def test_run_answers_records_whether_the_reference_sentence_was_given_to_the_model(
+    searcher, ollama, tmp_path
+):
+    good = Question("g", "handover", ("1",), "A handover moves the UE to another cell.", "keyword")
+    bad = Question("b", "handover", ("1",), "a sentence that is nowhere in the sections", "keyword")
+    records = run_answers(searcher, [good, bad], tmp_path / "a.jsonl", base_url=ollama.url)
+    assert [r.evidence_in_context for r in records] == [True, False]
+    assert [r.context for r in records] == ["answer text given", "right section, wrong part"]
+
+
+def test_run_answers_records_a_contradictory_answer(searcher, ollama, tmp_path):
+    ollama.body = json.dumps({"message": {"content": "Yes [§2]. NOT FOUND IN THE PROVIDED SECTIONS"}})
+    records = run_answers(searcher, QUESTIONS[:1], tmp_path / "a.jsonl", base_url=ollama.url)
+    assert records[0].contradictory and not records[0].refused
+
+
+def test_answer_report_with_no_answers_is_an_error():
+    with pytest.raises(ValueError, match="no answers"):
+        format_answer_report([], "m", 5)

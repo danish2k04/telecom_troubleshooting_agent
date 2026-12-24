@@ -305,3 +305,14 @@ def test_format_answer_marks_the_cited_sections(searcher, ollama):
     assert "Sections retrieved (* = cited in the answer):" in rest
     assert "  * §2 Paging" in rest
     assert "    §1 Mobility" in rest  # retrieved but not cited: no star
+
+
+def test_an_answer_that_also_contains_the_refusal_phrase_is_flagged_as_contradictory():
+    report = check_citations(f"It works like this [§9.2.5]. {NOT_FOUND}", HITS)
+    assert report.contradictory and not report.refused
+    assert report.problems == ["gives an answer but also says the answer is not in the sources"]
+
+
+def test_a_plain_refusal_and_a_plain_answer_are_not_contradictory():
+    assert not check_citations(NOT_FOUND, HITS).contradictory
+    assert not check_citations("Fine [§9.2.5].", HITS).contradictory

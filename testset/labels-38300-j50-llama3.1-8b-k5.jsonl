@@ -1,0 +1,126 @@
+{"id": "q01", "correct": "C", "supported": "S", "answer_sha": "de1de2e6d5701353"}
+{"id": "q02", "correct": "C", "supported": "S", "answer_sha": "8df95852ff873e0c"}
+{"id": "q03", "correct": "C", "supported": "U", "answer_sha": "63968267633ac3ad", "note": "right text from the gold section, but cited to 9.2.5 which does not say it"}
+{"id": "q04", "correct": "C", "supported": "S", "answer_sha": "dcec04a7b035c3b9"}
+{"id": "q05", "correct": "R", "supported": "-", "answer_sha": "4f063308c1baded2"}
+{"id": "q06", "correct": "C", "supported": "S", "answer_sha": "464e3740f17cd60f"}
+{"id": "q07", "correct": "R", "supported": "-", "answer_sha": "4f063308c1baded2"}
+{"id": "q08", "correct": "C", "supported": "S", "answer_sha": "3fcc0bf75ce72610"}
+{"id": "q09", "correct": "C", "supported": "S", "answer_sha": "10c86d3fd6efe8ad"}
+{"id": "q10", "correct": "C", "supported": "S", "answer_sha": "7b5907c0ebbd9f2f"}
+{"id": "q11", "correct": "C", "supported": "S", "answer_sha": "2e04d520a5adb620"}
+{"id": "q12", "correct": "C", "supported": "S", "answer_sha": "f554eb007bd2d11f"}
+{"id": "q13", "correct": "C", "supported": "S", "answer_sha": "e6e3fe542b53bd8d"}
+{"id": "q14", "correct": "C", "supported": "S", "answer_sha": "510f315b41046745"}
+{"id": "q15", "correct": "P", "supported": "S", "answer_sha": "2f0519777f20fb3b", "note": "describes cell-reselection priority, not the MCCH neighbour-cell list"}
+{"id": "q16", "correct": "C", "supported": "S", "answer_sha": "8577ed91b39a0980"}
+{"id": "q17", "correct": "C", "supported": "S", "answer_sha": "8e4f0a8fb23d6a96"}
+{"id": "q18", "correct": "C", "supported": "S", "answer_sha": "c732d9b52300a6eb"}
+{"id": "q19", "correct": "C", "supported": "S", "answer_sha": "a709d9989b638179"}
+{"id": "q20", "correct": "C", "supported": "S", "answer_sha": "0bc9cf5a1ccf6190"}
+{"id": "q21", "correct": "C", "supported": "S", "answer_sha": "8f49e2f9595518c1"}
+{"id": "q22", "correct": "C", "supported": "S", "answer_sha": "c6b260f7b533a199"}
+{"id": "q23", "correct": "R", "supported": "-", "answer_sha": "4f063308c1baded2"}
+{"id": "q24", "correct": "C", "supported": "S", "answer_sha": "0394b15d5d5862f3"}
+{"id": "q25", "correct": "C", "supported": "S", "answer_sha": "a4d0885f9d2a8ceb"}
+{"id": "q26", "correct": "R", "supported": "-", "answer_sha": "4f063308c1baded2"}
+{"id": "q27", "correct": "C", "supported": "S", "answer_sha": "fdfb1ecd4facb623"}
+{"id": "q28", "correct": "C", "supported": "S", "answer_sha": "f3b54c78599182eb"}
+{"id": "q29", "correct": "C", "supported": "S", "answer_sha": "b6568bb0a737359c"}
+{"id": "q30", "correct": "C", "supported": "S", "answer_sha": "6ad7a8ec643921b0"}
+{"id": "q31", "correct": "C", "supported": "S", "answer_sha": "bd41a374386a83a0"}
+{"id": "q32", "correct": "C", "supported": "S", "answer_sha": "7b8c435b47ea3885"}
+{"id": "q33", "correct": "C", "supported": "S", "answer_sha": "77bdd71c10c6f1c8"}
+{"id": "q34", "correct": "R", "supported": "-", "answer_sha": "4f063308c1baded2"}
+{"id": "q35", "correct": "C", "supported": "S", "answer_sha": "f198644ad9085eb8"}
+{"id": "q36", "correct": "R", "supported": "-", "answer_sha": "4f063308c1baded2"}
+{"id": "q37", "correct": "C", "supported": "S", "answer_sha": "a19c1df47d605d36"}
+{"id": "q38", "correct": "C", "supported": "S", "answer_sha": "74d94d119c68ecee"}
+{"id": "q39", "correct": "C", "supported": "S", "answer_sha": "1e90670429adcfbe"}
+{"id": "q40", "correct": "C", "supported": "S", "answer_sha": "d55cdbbec29e9479"}
+{"id": "q41", "correct": "C", "supported": "S", "answer_sha": "ce3a1abbb57dba45"}
+{"id": "q42", "correct": "R", "supported": "-", "answer_sha": "4f063308c1baded2"}
+{"id": "q43", "correct": "C", "supported": "S", "answer_sha": "b8007dada9615216"}
+{"id": "q44", "correct": "R", "supported": "-", "answer_sha": "4f063308c1baded2"}
+{"id": "q45", "correct": "C", "supported": "S", "answer_sha": "e8dfb7a4bc23b107"}
+{"id": "q46", "correct": "C", "supported": "S", "answer_sha": "dbf1555f2b6ac6c7"}
+{"id": "q47", "correct": "C", "supported": "S", "answer_sha": "cd1eb5d290fe361b"}
+{"id": "q48", "correct": "C", "supported": "S", "answer_sha": "16db787ca10206d9"}
+{"id": "q49", "correct": "C", "supported": "S", "answer_sha": "95f7e66df219dadc"}
+{"id": "q50", "correct": "C", "supported": "S", "answer_sha": "329771077a195a6c"}
+{"id": "q51", "correct": "C", "supported": "S", "answer_sha": "cbfb67af81337025"}
+{"id": "q52", "correct": "C", "supported": "S", "answer_sha": "803cda3bf00390c3"}
+{"id": "q53", "correct": "C", "supported": "S", "answer_sha": "c68acaadaa5fb0f4"}
+{"id": "q54", "correct": "C", "supported": "S", "answer_sha": "ef17f4fd783bd5c3"}
+{"id": "q55", "correct": "C", "supported": "S", "answer_sha": "5214ff81bd0c3cd9"}
+{"id": "q56", "correct": "C", "supported": "S", "answer_sha": "d8c946047ed7644e"}
+{"id": "q57", "correct": "C", "supported": "S", "answer_sha": "854d608ea5add4f5"}
+{"id": "q58", "correct": "C", "supported": "N", "answer_sha": "daf6654c6351ec85", "note": "correct, but gave no section citation"}
+{"id": "q59", "correct": "C", "supported": "U", "answer_sha": "8dd3858157f2cdaa", "note": "core answer right; extra claim is about NTN (16.14.2.1) but attributed to ATG"}
+{"id": "q60", "correct": "R", "supported": "-", "answer_sha": "2269569f6c1f3de6", "note": "says the spec does not state it, then speculates; also ends with the refusal phrase"}
+{"id": "q61", "correct": "C", "supported": "S", "answer_sha": "66480e5cbb1e5971"}
+{"id": "q62", "correct": "P", "supported": "S", "answer_sha": "e0a870020e912790", "note": "true statement from another step of the procedure, not the RRCReconfigurationComplete trigger"}
+{"id": "q63", "correct": "R", "supported": "-", "answer_sha": "4f063308c1baded2"}
+{"id": "q64", "correct": "C", "supported": "S", "answer_sha": "ee5d4aaf4314620c"}
+{"id": "q65", "correct": "C", "supported": "S", "answer_sha": "a5ab9d966c8d2a5e"}
+{"id": "q66", "correct": "C", "supported": "S", "answer_sha": "4cd1bf7ded62ba22"}
+{"id": "q67", "correct": "C", "supported": "S", "answer_sha": "55aae84c78a76214"}
+{"id": "q68", "correct": "P", "supported": "U", "answer_sha": "35fe380b2f1d8c39", "note": "core right; second claim wrongly equates a CAG identifier with NID + PLMN ID"}
+{"id": "q69", "correct": "C", "supported": "S", "answer_sha": "d401002b6759bc9a"}
+{"id": "q70", "correct": "R", "supported": "-", "answer_sha": "4f063308c1baded2"}
+{"id": "q71", "correct": "C", "supported": "S", "answer_sha": "d0c4d59851d99952"}
+{"id": "q72", "correct": "C", "supported": "S", "answer_sha": "affc2885300fc277"}
+{"id": "q73", "correct": "C", "supported": "S", "answer_sha": "52edf8f2be98d786"}
+{"id": "q74", "correct": "C", "supported": "S", "answer_sha": "05e7f54d41394289"}
+{"id": "q75", "correct": "C", "supported": "S", "answer_sha": "3a2a22082706bcdd"}
+{"id": "q76", "correct": "C", "supported": "S", "answer_sha": "11572989c0897fc6"}
+{"id": "q77", "correct": "C", "supported": "S", "answer_sha": "6bf560247b029ed7"}
+{"id": "q78", "correct": "C", "supported": "S", "answer_sha": "81f18cd521010ba3"}
+{"id": "q79", "correct": "C", "supported": "S", "answer_sha": "96dede43846deb11"}
+{"id": "q80", "correct": "R", "supported": "-", "answer_sha": "4f063308c1baded2"}
+{"id": "q81", "correct": "C", "supported": "S", "answer_sha": "0e60f2f56e200cba"}
+{"id": "q82", "correct": "C", "supported": "S", "answer_sha": "21516742c97e4546"}
+{"id": "q83", "correct": "C", "supported": "S", "answer_sha": "20fb6a8986f212b7"}
+{"id": "q84", "correct": "C", "supported": "S", "answer_sha": "bfceb8091a1cf063"}
+{"id": "q85", "correct": "C", "supported": "S", "answer_sha": "f3cee805a1c39735"}
+{"id": "q86", "correct": "C", "supported": "S", "answer_sha": "c1731615740738bf"}
+{"id": "q87", "correct": "C", "supported": "S", "answer_sha": "0e240d219e84af87"}
+{"id": "q88", "correct": "C", "supported": "S", "answer_sha": "b5f5f8d39719e378"}
+{"id": "q89", "correct": "C", "supported": "S", "answer_sha": "c4a2713ece0614f8"}
+{"id": "q90", "correct": "C", "supported": "S", "answer_sha": "e4038c7d8eca6635"}
+{"id": "q91", "correct": "C", "supported": "S", "answer_sha": "55cb7de319272db4"}
+{"id": "q92", "correct": "C", "supported": "S", "answer_sha": "67874b62087c865e"}
+{"id": "q93", "correct": "P", "supported": "S", "answer_sha": "1faada3e396f03fa"}
+{"id": "q94", "correct": "C", "supported": "S", "answer_sha": "6f4952d2d7af75dd"}
+{"id": "q95", "correct": "C", "supported": "S", "answer_sha": "c09476df31f4739c"}
+{"id": "q96", "correct": "R", "supported": "-", "answer_sha": "4f063308c1baded2"}
+{"id": "q97", "correct": "C", "supported": "S", "answer_sha": "9b681d0e83eec874"}
+{"id": "q98", "correct": "C", "supported": "S", "answer_sha": "589c96514693d481"}
+{"id": "q99", "correct": "C", "supported": "S", "answer_sha": "cf1f74b08e2dae48"}
+{"id": "q100", "correct": "P", "supported": "U", "answer_sha": "565a517f32b3ca8a", "note": "mixes up PDSCH and PDCCH when listing what the secondary cell can do"}
+{"id": "q101", "correct": "R", "supported": "-", "answer_sha": "4f063308c1baded2"}
+{"id": "q102", "correct": "C", "supported": "S", "answer_sha": "6545bd3df38ccfe4"}
+{"id": "q103", "correct": "W", "supported": "U", "answer_sha": "e21a77193efeae3a", "note": "garbled version of an NTN feeder-link sentence; unrelated to the question"}
+{"id": "q104", "correct": "W", "supported": "U", "answer_sha": "b4a7214bb3fb80d7", "note": "describes ANR reading NCGI from a UE, not finding a TNL address through the AMF"}
+{"id": "q105", "correct": "C", "supported": "S", "answer_sha": "768be55293131203"}
+{"id": "q106", "correct": "C", "supported": "S", "answer_sha": "50b392c7aacc1cdc"}
+{"id": "q107", "correct": "C", "supported": "S", "answer_sha": "f6d22c7a015048da"}
+{"id": "q108", "correct": "C", "supported": "S", "answer_sha": "4a32a6e6fa73422d"}
+{"id": "q109", "correct": "P", "supported": "U", "answer_sha": "2108a99ab4238c1c", "note": "rambling, ends by citing the refusal phrase as a section; never mentions SIB27/MCCH"}
+{"id": "q110", "correct": "R", "supported": "-", "answer_sha": "4f063308c1baded2"}
+{"id": "q111", "correct": "C", "supported": "S", "answer_sha": "b70317c160b912fe"}
+{"id": "q112", "correct": "R", "supported": "-", "answer_sha": "4f063308c1baded2"}
+{"id": "q113", "correct": "C", "supported": "U", "answer_sha": "33da80d0cd38c6be", "note": "right number by luck: the cited section never mentions tags"}
+{"id": "q114", "correct": "R", "supported": "-", "answer_sha": "4f063308c1baded2"}
+{"id": "q115", "correct": "C", "supported": "S", "answer_sha": "3a0f7b30bf2ef9b3"}
+{"id": "q116", "correct": "R", "supported": "-", "answer_sha": "4f063308c1baded2"}
+{"id": "q117", "correct": "C", "supported": "S", "answer_sha": "20b9856392245e9e"}
+{"id": "q118", "correct": "R", "supported": "-", "answer_sha": "4f063308c1baded2"}
+{"id": "q119", "correct": "C", "supported": "S", "answer_sha": "74757946dbe8bc7a"}
+{"id": "q120", "correct": "C", "supported": "S", "answer_sha": "4918bf09e9618394"}
+{"id": "q121", "correct": "C", "supported": "S", "answer_sha": "015ab3832c602470"}
+{"id": "q122", "correct": "C", "supported": "S", "answer_sha": "b4a776b3d3a04896"}
+{"id": "q123", "correct": "C", "supported": "S", "answer_sha": "c40837f5f14f9820"}
+{"id": "q124", "correct": "W", "supported": "S", "answer_sha": "e882afcc5d29daf4", "note": "defines what PCCH is instead of naming the transport channel (PCH)"}
+{"id": "q125", "correct": "C", "supported": "S", "answer_sha": "1fc631883f4503ee"}
+{"id": "q126", "correct": "W", "supported": "S", "answer_sha": "ec08d7d391ff83fd", "note": "true sentence from the NR-to-UTRAN SRVCC clause, answering a different scenario"}

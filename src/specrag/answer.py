@@ -58,6 +58,7 @@ class CitationReport:
     cited: tuple[str, ...]  # every section the answer cites, in order, without repeats
     unknown: tuple[str, ...]  # cited sections that were NOT among the sources: fabricated
     refused: bool  # the model said the sources do not contain the answer
+    contradictory: bool = False  # it answered AND also wrote the refusal phrase somewhere
 
     @property
     def problems(self) -> list[str]:
@@ -65,6 +66,8 @@ class CitationReport:
         found = []
         if self.unknown:
             found.append(f"cites sections it was not given: {', '.join(self.unknown)}")
+        if self.contradictory:
+            found.append("gives an answer but also says the answer is not in the sources")
         if not self.refused and not self.cited:
             found.append("makes claims but cites no section")
         return found
@@ -98,6 +101,7 @@ def check_citations(answer: str, hits: Sequence[Hit]) -> CitationReport:
         cited=cited,
         unknown=tuple(s for s in cited if s not in given),
         refused=is_refusal(answer),
+        contradictory=not is_refusal(answer) and NOT_FOUND in answer.upper(),
     )
 
 

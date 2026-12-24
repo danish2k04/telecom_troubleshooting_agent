@@ -3,6 +3,7 @@ import json
 import re
 import shutil
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -23,6 +24,8 @@ from specrag.chunk import Chunk, chunks_path, read_jsonl, write_jsonl
 from specrag.cli import main
 from specrag.download import DownloadError
 from specrag.embed import MODEL_NAME, save_vectors
+from specrag.evaluation import load_answers
+from specrag.judge import answer_sha
 from specrag.search import fingerprint, index_file
 
 
@@ -369,3 +372,140 @@ def test_cli_ask_before_index_is_a_clean_error(tmp_path, capsys, ollama):
     assert main(ask_argv(tmp_path, ollama.url)) == 1
     assert "specrag ingest" in capsys.readouterr().err
     assert ollama.requests == []
+
+
+# ---------- eval-answers ----------
+
+
+def test_cli_eval_answers_runs_the_questions_saves_them_and_reports(
+    tmp_path, monkeypatch, capsys, ollama
+):
+    monkeypatch.setattr(specrag.search, "load_model", FakeModel)
+    testset = write_eval_files(tmp_path)
+    say(ollama, "It is so [§2].")
+    argv = [
+        "eval-answers", "38.300", "--version", "j50", "--data-dir", str(tmp_path),
+        "--testset", str(testset), "--ollama-url", ollama.url, "--model", "m:1", "-k", "2",
+    ]
+    assert main(argv) == 0
+    captured = capsys.readouterr()
+    saved = tmp_path / "answers" / "38300-j50-m-1-k2.jsonl"
+    assert len(saved.read_text(encoding="utf-8").splitlines()) == 3
+    assert f"Answers are saved in {saved}" in captured.out
+    assert "Answers by m:1 with k=2 sections given (3 questions)" in captured.out
+    assert "answer text given" in captured.out and "gold not retrieved" in captured.out
+    assert "1/3 q1:" in captured.err  # progress goes to stderr, the report to stdout
+    assert len(ollama.requests) == 3
+    assert main(argv) == 0  # a second run asks nothing new
+    assert len(ollama.requests) == 3
+
+
+def test_cli_eval_answers_limit_only_asks_the_first_questions(tmp_path, monkeypatch, capsys, ollama):
+    monkeypatch.setattr(specrag.search, "load_model", FakeModel)
+    testset = write_eval_files(tmp_path)
+    say(ollama, "x [§1]")
+    argv = [
+        "eval-answers", "38.300", "--version", "j50", "--data-dir", str(tmp_path),
+        "--testset", str(testset), "--ollama-url", ollama.url, "--limit", "1",
+    ]
+    assert main(argv) == 0
+    assert len(ollama.requests) == 1
+    assert "(1 questions)" in capsys.readouterr().out
+
+
+def test_cli_eval_answers_with_ollama_down_is_a_clean_error(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(specrag.search, "load_model", FakeModel)
+    testset = write_eval_files(tmp_path)
+    argv = [
+        "eval-answers", "38.300", "--version", "j50", "--data-dir", str(tmp_path),
+        "--testset", str(testset), "--ollama-url", "http://127.0.0.1:9",
+    ]
+    assert main(argv) == 1
+    assert "Could not reach Ollama" in capsys.readouterr().err
+
+
+# ---------- judge ----------
+
+
+def answer_and_judge_server(ollama):
+    """One fake server for both models: the answerer cites section 2, the judge says yes."""
+
+    def respond(payload):
+        if payload["model"] == "judge:1":
+            system = payload["messages"][0]["content"]
+            return "CORRECT" if "grade answers" in system else "SUPPORTED"
+        return "It is so [§2]."
+
+    ollama.responder = respond
+
+
+def judge_argv(tmp_path, testset, url, *extra):
+    return ["judge", "38.300", "--version", "j50", "--data-dir", str(tmp_path),
+            "--testset", str(testset), "--ollama-url", url, "--judge-model", "judge:1", *extra]  # fmt: skip
+
+
+def make_answers(tmp_path, testset, ollama):
+    answer_and_judge_server(ollama)
+    argv = ["eval-answers", "38.300", "--version", "j50", "--data-dir", str(tmp_path),
+            "--testset", str(testset), "--ollama-url", ollama.url]  # fmt: skip
+    assert main(argv) == 0
+
+
+def test_cli_judge_grades_the_saved_answers_and_summarises(tmp_path, monkeypatch, capsys, ollama):
+    monkeypatch.setattr(specrag.search, "load_model", FakeModel)
+    testset = write_eval_files(tmp_path)
+    make_answers(tmp_path, testset, ollama)
+    capsys.readouterr()
+    no_labels = tmp_path / "no-such-labels.jsonl"
+    assert main(judge_argv(tmp_path, testset, ollama.url, "--labels", str(no_labels))) == 0
+    out = capsys.readouterr().out
+    assert "Answers by llama3.1:8b, graded by judge:1" in out
+    assert "== all (3 questions) ==" in out
+    assert "compared with the human labels" not in out  # no labels file: no comparison
+    judged_file = next((tmp_path / "judgements").glob("*--judged-by-judge-1.jsonl"))
+    assert len(judged_file.read_text(encoding="utf-8").splitlines()) == 3
+
+
+def test_cli_judge_compares_with_human_labels_when_they_exist(
+    tmp_path, monkeypatch, capsys, ollama
+):
+    monkeypatch.setattr(specrag.search, "load_model", FakeModel)
+    testset = write_eval_files(tmp_path)
+    make_answers(tmp_path, testset, ollama)
+    capsys.readouterr()
+    answers = load_answers(next((tmp_path / "answers").glob("*.jsonl")))
+    labels = tmp_path / "labels.jsonl"
+    with labels.open("w", encoding="utf-8") as f:
+        for r in answers:
+            row = {"id": r.id, "correct": "C", "supported": "S", "answer_sha": answer_sha(r.text)}
+            f.write(json.dumps(row) + "\n")
+    assert main(judge_argv(tmp_path, testset, ollama.url, "--labels", str(labels))) == 0
+    out = capsys.readouterr().out
+    assert "Judge judge:1 compared with the human labels" in out
+    assert "exact agreement 3/3 (100%)" in out
+
+
+def test_cli_judge_refuses_labels_written_for_other_answers(tmp_path, monkeypatch, capsys, ollama):
+    monkeypatch.setattr(specrag.search, "load_model", FakeModel)
+    testset = write_eval_files(tmp_path)
+    make_answers(tmp_path, testset, ollama)
+    labels = tmp_path / "labels.jsonl"
+    labels.write_text(
+        json.dumps({"id": "q1", "correct": "C", "supported": "S", "answer_sha": "stale"}) + "\n",
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+    assert main(judge_argv(tmp_path, testset, ollama.url, "--labels", str(labels))) == 1
+    assert "changed since they were labelled" in capsys.readouterr().err
+
+
+def test_cli_judge_before_any_answers_says_what_to_run_first(tmp_path, capsys, ollama):
+    testset = write_eval_files(tmp_path)
+    assert main(judge_argv(tmp_path, testset, ollama.url)) == 1
+    assert "Run first: specrag eval-answers" in capsys.readouterr().err
+    assert ollama.requests == []
+
+
+def test_default_labels_file_sits_next_to_the_test_set():
+    args = cli.build_parser().parse_args(["judge", "38.300", "--version", "j50"])
+    assert cli.default_labels_path(args) == Path("testset") / "labels-38300-j50-llama3.1-8b-k5.jsonl"

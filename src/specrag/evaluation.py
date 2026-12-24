@@ -6,10 +6,11 @@ question has a set of gold sections: the clauses that really answer it.
 
 import json
 import re
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from specrag.answer import DEFAULT_MODEL, OLLAMA_URL, answer_question
 from specrag.chunk import Chunk
 from specrag.search import Searcher
 
@@ -262,3 +263,157 @@ def run_all(
     depth: int = DEPTH,
 ) -> dict[str, list[Result]]:
     return {m: run_method(searcher, questions, m, depth) for m in methods}
+
+
+# ---------- evaluating the model's answers ----------
+
+
+CONTEXT_OK = "answer text given"  # the reference sentence was in a section part sent to the model
+CONTEXT_WRONG_PART = "right section, wrong part"  # a long section: the other half was sent
+CONTEXT_MISSING = "gold not retrieved"
+
+
+@dataclass(frozen=True)
+class AnswerRecord:
+    """One question, what the model answered, and what we can check about it mechanically."""
+
+    id: str
+    style: str
+    question: str
+    gold: tuple[str, ...]
+    text: str
+    retrieved: tuple[str, ...]  # the sections the model was given
+    cited: tuple[str, ...]
+    unknown: tuple[str, ...]  # cited but never given: fabricated
+    refused: bool
+    contradictory: bool  # it answered and also wrote the refusal phrase
+    evidence_in_context: bool  # the reference sentence was in the text given to the model
+
+    @property
+    def gold_retrieved(self) -> bool:
+        return bool(set(self.gold) & set(self.retrieved))
+
+    @property
+    def context(self) -> str:
+        """Could the model have found the answer in what it was given?"""
+        if self.evidence_in_context:
+            return CONTEXT_OK
+        return CONTEXT_WRONG_PART if self.gold_retrieved else CONTEXT_MISSING
+
+    @property
+    def cited_gold(self) -> bool:
+        return bool(set(self.gold) & set(self.cited))
+
+    @property
+    def outcome(self) -> str:
+        """refused | cited_gold | cited_other | uncited: what the model did, not if it is right."""
+        if self.refused:
+            return "refused"
+        if self.cited_gold:
+            return "cited_gold"
+        return "cited_other" if self.cited else "uncited"
+
+
+def answers_path(data_dir: Path, spec: str, version: str, model: str, k: int) -> Path:
+    """One file per model and k: data/answers/38300-j50-llama3.1-8b-k5.jsonl."""
+    slug = re.sub(r"[^A-Za-z0-9.]+", "-", model).strip("-")
+    return data_dir / "answers" / f"{spec.replace('.', '')}-{version}-{slug}-k{k}.jsonl"
+
+
+def load_answers(path: Path) -> list[AnswerRecord]:
+    """Read saved answers. Raises ValueError naming the line for anything malformed."""
+    records = []
+    with path.open(encoding="utf-8") as f:
+        for number, line in enumerate(f, start=1):
+            if not line.strip():
+                continue
+            try:
+                raw = json.loads(line)
+                if "evidence_in_context" not in raw:
+                    raise ValueError(
+                        f"{path}:{number}: saved by an older version; delete the file and run again"
+                    )
+                for name in ("gold", "retrieved", "cited", "unknown"):
+                    raw[name] = tuple(raw[name])
+                records.append(AnswerRecord(**raw))
+            except (json.JSONDecodeError, KeyError, TypeError) as err:
+                raise ValueError(f"{path}:{number}: bad answer line ({err!r})") from err
+    return records
+
+
+def run_answers(
+    searcher: Searcher,
+    questions: Sequence[Question],
+    path: Path,
+    model: str = DEFAULT_MODEL,
+    k: int = 5,
+    base_url: str = OLLAMA_URL,
+    progress: Callable[[str], None] = lambda message: None,
+) -> list[AnswerRecord]:
+    """Ask every question and append each answer to `path` as soon as it arrives.
+
+    Questions already in the file are skipped, so an interrupted run continues where it stopped.
+    Returns the records for `questions`, in order.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    done = {r.id: r for r in load_answers(path)} if path.exists() else {}
+    with path.open("a", encoding="utf-8", newline="\n") as f:
+        for number, q in enumerate(questions, start=1):
+            if q.id in done:
+                continue
+            answer = answer_question(searcher, q.question, k=k, model=model, base_url=base_url)
+            record = AnswerRecord(
+                id=q.id,
+                style=q.style,
+                question=q.question,
+                gold=tuple(q.gold_sections),
+                text=answer.text,
+                retrieved=tuple(h.chunk.section for h in answer.hits),
+                cited=answer.report.cited,
+                unknown=answer.report.unknown,
+                refused=answer.report.refused,
+                contradictory=answer.report.contradictory,
+                evidence_in_context=any(
+                    _squash(q.evidence) in _squash(h.chunk.text) for h in answer.hits
+                ),
+            )
+            f.write(json.dumps(asdict(record), ensure_ascii=False) + "\n")
+            f.flush()  # keep the answer even if a later question fails
+            done[q.id] = record
+            progress(f"{number}/{len(questions)} {q.id}: {record.outcome}")
+    return [done[q.id] for q in questions if q.id in done]
+
+
+OUTCOMES = ("refused", "cited_gold", "cited_other", "uncited")
+
+
+def format_answer_report(records: Sequence[AnswerRecord], model: str, k: int) -> str:
+    """Where each answer came from: was the right section retrieved, and what did the model do?"""
+    if not records:
+        raise ValueError("no answers to report")
+    groups = [("all", lambda r: True)] + [(s, lambda r, s=s: r.style == s) for s in STYLES]
+    lines = [f"Answers by {model} with k={k} sections given ({len(records)} questions)"]
+    for label, keep in groups:
+        subset = [r for r in records if keep(r)]
+        if not subset:
+            continue
+        lines += [
+            "",
+            f"== {label} ({len(subset)} questions) ==",
+            f"{'':<28}{'n':>5}{'refused':>9}{'cited gold':>12}{'cited other':>13}{'no cite':>9}",
+        ]
+        for name in (CONTEXT_OK, CONTEXT_WRONG_PART, CONTEXT_MISSING):
+            rows = [r for r in subset if r.context == name]
+            counts = [sum(r.outcome == o for r in rows) for o in OUTCOMES]
+            cells = "".join(f"{c:>{w}}" for c, w in zip(counts, (9, 12, 13, 9), strict=True))
+            lines.append(f"{name:<28}{len(rows):>5}{cells}")
+    lines.append("")
+    fabricated = [r.id for r in records if r.unknown]
+    contradictory = [r.id for r in records if r.contradictory]
+    footers = (
+        ("Answers citing a section the model was not given", fabricated),
+        ("Answers that also say it is not in the sources", contradictory),
+    )
+    for title, ids in footers:
+        lines.append(f"{title}: {len(ids)}" + (f" ({', '.join(ids)})" if ids else ""))
+    return "\n".join(lines)
