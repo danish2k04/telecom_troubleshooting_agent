@@ -1,4 +1,5 @@
 import io
+import json
 import re
 import shutil
 import sys
@@ -236,3 +237,57 @@ def test_a_stale_index_with_changed_text_is_refused_through_the_cli(tmp_path, ca
     write_jsonl(changed, chunks_path(tmp_path, "38.300", "j50"))  # same ids, new text
     assert cli.main(search_argv(tmp_path, "--method", "bm25")) == 1
     assert "different chunks" in capsys.readouterr().err
+
+
+# ---------- eval ----------
+
+
+def write_eval_files(tmp_path, evidence_of_q3="random access preamble."):
+    write_data(tmp_path)
+    rows = [
+        ("q1", "handover", "1", "A handover moves the UE to another cell.", "keyword"),
+        ("q2", "paging", "2", "The network pages the UE with paging messages.", "keyword"),
+        ("q3", "random access", "3", evidence_of_q3, "paraphrase"),
+    ]
+    path = tmp_path / "testset.jsonl"
+    with path.open("w", encoding="utf-8") as f:
+        for id_, question, gold, evidence, style in rows:
+            row = {"id": id_, "question": question, "gold_sections": [gold],
+                   "evidence": evidence, "style": style}
+            f.write(json.dumps(row) + "\n")
+    return path
+
+
+def eval_argv(tmp_path, testset):
+    return ["eval", "38.300", "--version", "j50", "--data-dir", str(tmp_path), "--testset", str(testset)]
+
+
+def test_cli_eval_prints_the_settings_and_a_table_for_every_method(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(specrag.search, "load_model", FakeModel)
+    assert main(eval_argv(tmp_path, write_eval_files(tmp_path))) == 0
+    out = capsys.readouterr().out
+    assert "3 questions" in out and "RRF_K 60" in out and "candidates 100" in out
+    assert "== all (3 questions) ==" in out and "== paraphrase (1 questions) ==" in out
+    for method in ("bm25", "vector", "hybrid"):
+        assert f"\n{method}" in out
+    assert "not in the top 10 sections" in out
+
+
+def test_cli_eval_without_a_test_set_file_is_a_clean_error(tmp_path, capsys):
+    write_data(tmp_path)
+    assert main(eval_argv(tmp_path, tmp_path / "missing.jsonl")) == 1
+    assert "No test set" in capsys.readouterr().err
+
+
+def test_cli_eval_refuses_a_test_set_that_does_not_match_the_chunks(tmp_path, capsys):
+    path = write_eval_files(tmp_path, evidence_of_q3="a sentence the spec never says")
+    assert main(eval_argv(tmp_path, path)) == 1
+    err = capsys.readouterr().err
+    assert "does not match these chunks (1)" in err and "q3" in err
+
+
+def test_cli_eval_before_index_is_a_clean_error(tmp_path, capsys):
+    path = write_eval_files(tmp_path)
+    (tmp_path / "index" / "38300-j50.npz").unlink()
+    assert main(eval_argv(tmp_path, path)) == 1
+    assert "specrag index" in capsys.readouterr().err

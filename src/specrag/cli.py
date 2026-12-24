@@ -1,4 +1,4 @@
-"""Command-line interface: `specrag ingest | index | search`."""
+"""Command-line interface: `specrag ingest | index | search | eval`."""
 
 import argparse
 import statistics
@@ -8,9 +8,10 @@ from pathlib import Path
 
 from specrag.chunk import Chunk, chunks_path, read_jsonl, write_jsonl
 from specrag.download import DownloadError, check_spec_version, download_spec
-from specrag.embed import load_model
+from specrag.embed import MODEL_NAME, load_model
+from specrag.evaluation import check_evidence, format_report, load_questions, run_all
 from specrag.parse import MAX_WORDS, Section, parse_docx, sections_to_chunks
-from specrag.search import METHODS, Searcher, build_index, index_file
+from specrag.search import CANDIDATES, METHODS, RRF_K, Searcher, build_index, index_file
 
 SNIPPET_CHARS = 200
 MIN_MAX_WORDS = 50  # --max-words below this makes chunks too small to mean anything
@@ -88,6 +89,26 @@ def search(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_eval(args: argparse.Namespace) -> int:
+    """Run the test set through every search method and print the metrics."""
+    check_spec_version(args.spec, args.version)
+    testset = args.testset or Path("testset") / f"{args.spec.replace('.', '')}-{args.version}.jsonl"
+    if not testset.exists():
+        raise ValueError(f"No test set at {testset} (use --testset to point at another file)")
+    questions = load_questions(testset)
+    searcher = Searcher.load(args.data_dir, args.spec, args.version)
+    problems = check_evidence(questions, searcher.chunks)  # never score an ungrounded test set
+    if problems:
+        shown = "\n  ".join(problems[:5])
+        raise ValueError(f"The test set does not match these chunks ({len(problems)}):\n  {shown}")
+    print(
+        f"{args.spec} {args.version} | {len(questions)} questions | model {MODEL_NAME} | "
+        f"RRF_K {RRF_K} | candidates {CANDIDATES} | each section counts once (its best part)"
+    )
+    print(format_report(run_all(searcher, questions)))
+    return 0
+
+
 def max_words_arg(value: str) -> int:
     """argparse type for --max-words: whole numbers of at least MIN_MAX_WORDS."""
     try:
@@ -131,6 +152,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--method", choices=METHODS, default="hybrid", help="default: hybrid")
     p.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")
     p.set_defaults(func=search)
+
+    p = commands.add_parser("eval", help="measure how well each search method finds the answers")
+    p.add_argument("spec", help="spec number, e.g. 38.300")
+    p.add_argument("--version", required=True, help="archive version code, e.g. j50")
+    p.add_argument("--testset", type=Path, help="default: ./testset/<spec>-<version>.jsonl")
+    p.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")
+    p.set_defaults(func=run_eval)
     return parser
 
 

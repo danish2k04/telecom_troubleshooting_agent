@@ -3,19 +3,27 @@ from pathlib import Path
 
 import pytest
 
-from specrag.chunk import Chunk, chunks_path, read_jsonl
+from helpers import CHUNKS, FakeModel
+from specrag.chunk import Chunk, chunks_path, read_jsonl, search_text
+from specrag.embed import embed_passages
 from specrag.evaluation import (
     PARAPHRASE_MAX_OVERLAP,
     STYLES,
     Question,
+    Result,
     check_evidence,
     evaluate,
+    format_report,
     hit_at_k,
     load_questions,
     overlap,
     recall_at_k,
     reciprocal_rank,
+    run_all,
+    run_method,
+    summarize,
 )
+from specrag.search import Searcher
 
 RANKED = ["9.2.5", "6.5", "9.2.5", "4.1"]  # the same section may appear twice (two parts)
 
@@ -297,3 +305,99 @@ def test_overlap_measures_shared_content_words():
     assert overlap("How does paging work?", "paging works by ...") == 1.0  # plural 's' is cut
     assert overlap("handover", "nothing here") == 0.0
     assert overlap("the of and", "anything") == 0.0  # only stopwords: no content words
+
+
+# ---------- running the test set against the search methods ----------
+
+
+def q(id_: str, gold: tuple[str, ...], style: str = "keyword", text: str = "handover") -> Question:
+    return Question(id_, text, gold, "evidence", style)
+
+
+def test_result_rank_is_the_position_of_the_first_gold_section():
+    assert Result(q("a", ("2",)), ("1", "2", "3")).rank == 2
+    assert Result(q("a", ("3", "2")), ("1", "2", "3")).rank == 2  # the first of several wins
+    assert Result(q("a", ("9",)), ("1", "2", "3")).rank is None
+    assert Result(q("a", ("1",)), ()).rank is None
+
+
+@pytest.fixture
+def searcher():
+    model = FakeModel()
+    vectors = embed_passages(model, [search_text(c) for c in CHUNKS])
+    return Searcher(CHUNKS, vectors, model)
+
+
+QUESTIONS = [
+    q("q1", ("1",), text="handover"),
+    q("q2", ("2",), style="paraphrase", text="paging"),
+    q("q3", ("3",), text="random access"),
+    q("q4", ("1",), text="zzzz"),  # nothing matches by keyword
+]
+
+
+def test_run_method_returns_distinct_sections_for_every_question(searcher):
+    results = run_method(searcher, QUESTIONS, "bm25", depth=3)
+    assert [r.question.id for r in results] == ["q1", "q2", "q3", "q4"]
+    assert [r.rank for r in results[:3]] == [1, 1, 1]
+    assert results[3].ranked == ()  # bm25 finds no word of "zzzz": not found, not an error
+    assert all(len(set(r.ranked)) == len(r.ranked) for r in results)
+
+
+def test_run_method_depth_limits_how_many_sections_come_back(searcher):
+    assert len(run_method(searcher, QUESTIONS[:1], "vector", depth=2)[0].ranked) == 2
+
+
+def test_summarize_matches_the_metric_functions(searcher):
+    results = run_method(searcher, QUESTIONS, "bm25", depth=3)
+    scores = summarize(results, ks=(1, 3))
+    assert scores["hit@1"] == pytest.approx(3 / 4)
+    assert scores["mrr"] == pytest.approx(3 / 4)
+
+
+def make_results():
+    ranked = {
+        "bm25": [("1", "2"), ("3", "2"), ()],  # ranks: 1, 2, not found
+        "hybrid": [("1",), ("2",), ("3",)],  # ranks: 1, 1, 1
+    }
+    questions = [q("k1", ("1",)), q("p1", ("2",), "paraphrase"), q("p2", ("3",), "paraphrase")]
+    return {
+        method: [Result(question, r) for question, r in zip(questions, rows, strict=True)]
+        for method, rows in ranked.items()
+    }
+
+
+def test_format_report_has_a_table_per_style_with_counts():
+    report = format_report(make_results(), ks=(1, 3))
+    assert "== all (3 questions) ==" in report
+    assert "== keyword (1 questions) ==" in report
+    assert "== paraphrase (2 questions) ==" in report
+    all_block = report.split("== keyword")[0]
+    assert "1/3  33%" in all_block  # bm25 hit@1: only k1
+    assert "3/3 100%" in all_block  # hybrid hit@1: all three
+    assert "0.500" in all_block  # bm25 MRR: (1/1 + 1/2 + 0) / 3
+
+
+def test_format_report_lists_the_questions_each_method_missed():
+    report = format_report(make_results(), ks=(1, 3))
+    assert "  bm25      1  p2" in report
+    assert "  hybrid    0  -" in report
+    assert "  all       0  -" in report
+
+
+def test_format_report_names_questions_missed_by_every_method():
+    results = {
+        "a": [Result(q("x", ("1",)), ()), Result(q("y", ("1",)), ("1",))],
+        "b": [Result(q("x", ("1",)), ("2",)), Result(q("y", ("1",)), ("1",))],
+    }
+    assert "  all       1  x" in format_report(results, ks=(1,))
+
+
+def test_format_report_skips_a_style_with_no_questions():
+    results = {"a": [Result(q("x", ("1",)), ("1",))]}  # only keyword questions
+    report = format_report(results, ks=(1,))
+    assert "== keyword (1 questions) ==" in report and "== paraphrase" not in report
+
+
+def test_run_all_uses_the_reporting_order(searcher):
+    assert list(run_all(searcher, QUESTIONS, depth=2)) == ["bm25", "vector", "hybrid"]

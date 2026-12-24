@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from specrag.chunk import Chunk
+from specrag.search import Searcher
 
 STYLES = ("keyword", "paraphrase")  # keyword: uses the spec's words; paraphrase: everyday words
 
@@ -172,3 +173,92 @@ def evaluate(
         scores[f"recall@{k}"] = sum(recall_at_k(r, g, k) for r, g in results) / n
     scores["mrr"] = sum(reciprocal_rank(r, g, max(ks)) for r, g in results) / n
     return scores
+
+
+# ---------- running the test set against the search methods ----------
+
+REPORT_ORDER = ("bm25", "vector", "hybrid")  # simplest first, the combination last
+KS = (1, 3, 5, 10)  # the cutoffs that are reported
+DEPTH = max(KS)  # how many distinct sections each search returns
+
+
+@dataclass(frozen=True)
+class Result:
+    """What one search method returned for one question."""
+
+    question: Question
+    ranked: tuple[str, ...]  # distinct section numbers, best first
+
+    @property
+    def rank(self) -> int | None:
+        """Position (1 = best) of the first gold section, or None if it was not returned."""
+        for position, section in enumerate(self.ranked, start=1):
+            if section in self.question.gold_sections:
+                return position
+        return None
+
+
+def run_method(
+    searcher: Searcher, questions: Sequence[Question], method: str, depth: int = DEPTH
+) -> list[Result]:
+    """Search every question. A section counts once (its best part), so `depth` means sections."""
+    return [
+        Result(
+            q,
+            tuple(
+                hit.chunk.section
+                for hit in searcher.search(q.question, k=depth, method=method, by_section=True)
+            ),
+        )
+        for q in questions
+    ]
+
+
+def summarize(results: Sequence[Result], ks: Sequence[int] = KS) -> dict[str, float]:
+    """hit@k, recall@k and MRR averaged over the results."""
+    return evaluate([(r.ranked, set(r.question.gold_sections)) for r in results], ks)
+
+
+def _count_cell(value: float, n: int) -> str:
+    return f"{round(value * n)}/{n} {value:4.0%}"
+
+
+def format_report(by_method: dict[str, list[Result]], ks: Sequence[int] = KS) -> str:
+    """A text table per question group (all, keyword, paraphrase), then who missed what."""
+    first = next(iter(by_method.values()))
+    groups = [("all", lambda q: True)] + [(s, lambda q, s=s: q.style == s) for s in STYLES]
+    lines: list[str] = []
+    for label, keep in groups:
+        n = sum(keep(r.question) for r in first)
+        if n == 0:
+            continue
+        hit_columns = "".join(f"{f'hit@{k}':>14}" for k in ks)
+        lines += [
+            "",
+            f"== {label} ({n} questions) ==",
+            f"{'method':<8}{hit_columns}{f'recall@{max(ks)}':>11}{f'MRR@{max(ks)}':>9}",
+        ]
+        for method, results in by_method.items():
+            s = summarize([r for r in results if keep(r.question)], ks)
+            cells = "".join(f"{_count_cell(s[f'hit@{k}'], n):>14}" for k in ks)
+            lines.append(f"{method:<8}{cells}{s[f'recall@{max(ks)}']:>11.3f}{s['mrr']:>9.3f}")
+    lines += ["", f"Questions whose answer was not in the top {max(ks)} sections:"]
+    for method, results in by_method.items():
+        missed = [r.question.id for r in results if r.rank is None]
+        lines.append(f"  {method:<8}{len(missed):>3}  {', '.join(missed) or '-'}")
+    everyone = [
+        row[0].question.id
+        for row in zip(*by_method.values(), strict=True)
+        if all(r.rank is None for r in row)
+    ]
+    lines.append(f"  {'all':<8}{len(everyone):>3}  {', '.join(everyone) or '-'}")
+    return "\n".join(lines)
+
+
+def run_all(
+    searcher: Searcher,
+    questions: Sequence[Question],
+    methods: Sequence[str] = REPORT_ORDER,
+    depth: int = DEPTH,
+) -> dict[str, list[Result]]:
+    return {m: run_method(searcher, questions, m, depth) for m in methods}
