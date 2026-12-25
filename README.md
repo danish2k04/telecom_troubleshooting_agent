@@ -405,9 +405,12 @@ CPU and needs internet once, to download the embedding model.
 ### CI
 
 `.github/workflows/ci.yml` runs `ruff check .` and `pytest -q` on every push and pull request, on
-Python 3.11 and 3.12. It has not run on GitHub yet. I simulated it locally: the project copied
-without `data/`, offline, gives 447 passed and 25 skipped (the skipped tests need the real spec),
-and ruff is clean. No test calls Ollama or downloads a model, so the runner needs neither.
+Python 3.12. The first run on GitHub failed on Python 3.11 because the pinned `numpy==2.5.5` needs
+3.12, although `pyproject.toml` said 3.11 was allowed. My local simulation ran only on 3.12, so it
+missed this. The project now requires Python 3.12 and CI tests only 3.12. A second GitHub run
+has not been checked yet. The local simulation (project copied without `data/`, offline) gives 447
+passed and 25 skipped (the skipped tests need the real spec), and ruff is clean. No test calls
+Ollama or downloads a model, so the runner needs neither.
 
 ## Known limitations
 
