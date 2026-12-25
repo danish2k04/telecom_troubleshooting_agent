@@ -12,7 +12,7 @@ Citation-grounded question answering over 3GPP specifications (starting with TS 
 | 4 | LLM answers with citations | Done |
 | 5 | Answer evaluation | Done |
 | 6 | Experiments + adversarial review | Done (nothing beat the baseline; held-out set added) |
-| 7 | API, web page, Docker, CI | Done; the Docker image was built and run locally, the CI workflow has not run on GitHub yet (see Step 7) |
+| 7 | API, web page, Docker, CI | Done; the Docker image was built and run locally and CI passes on GitHub (see Step 7) |
 | 8 | README and demo | Not started |
 
 ## Quick start
@@ -407,8 +407,8 @@ CPU and needs internet once, to download the embedding model.
 `.github/workflows/ci.yml` runs `ruff check .` and `pytest -q` on every push and pull request, on
 Python 3.12. The first run on GitHub failed on Python 3.11 because the pinned `numpy==2.5.5` needs
 3.12, although `pyproject.toml` said 3.11 was allowed. My local simulation ran only on 3.12, so it
-missed this. The project now requires Python 3.12 and CI tests only 3.12. A second GitHub run
-has not been checked yet. The local simulation (project copied without `data/`, offline) gives 447
+missed this. The project now requires Python 3.12 and CI tests only 3.12; the second run (commit
+`e73f4c3`) passed on GitHub in 1 min 53 s. The local simulation (project copied without `data/`, offline) gives 447
 passed and 25 skipped (the skipped tests need the real spec), and ruff is clean. No test calls
 Ollama or downloads a model, so the runner needs neither.
 
