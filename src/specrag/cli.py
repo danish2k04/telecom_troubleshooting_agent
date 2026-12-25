@@ -1,4 +1,4 @@
-"""Command-line interface: `specrag ingest | index | search | ask | eval | eval-answers | judge`."""
+"""Command line: `specrag ingest | index | search | ask | serve | eval | eval-answers | judge`."""
 
 import argparse
 import statistics
@@ -128,6 +128,22 @@ def ask(args: argparse.Namespace) -> int:
     print(format_answer(answer))
     for problem in answer.report.problems:
         print(f"warning: the answer {problem}", file=sys.stderr)
+    return 0
+
+
+def serve(args: argparse.Namespace) -> int:
+    """Start the HTTP API (needs the extra packages: pip install -e ".[api]")."""
+    check_spec_version(args.spec, args.version)
+    try:
+        import uvicorn
+
+        from specrag.api import load_app
+    except ImportError as err:
+        raise ValueError(
+            f'The API needs extra packages. Run: pip install -e ".[api]" ({err})'
+        ) from err
+    app = load_app(args.data_dir, args.spec, args.version, args.model, args.ollama_url)
+    uvicorn.run(app, host=args.host, port=args.port)
     return 0
 
 
@@ -281,6 +297,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--whole-sections", action="store_true", help=WHOLE_HELP)
     p.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")
     p.set_defaults(func=ask)
+
+    p = commands.add_parser("serve", help="start the HTTP API: /search, /ask, /health")
+    p.add_argument("spec", help="spec number, e.g. 38.300")
+    p.add_argument("--version", required=True, help="archive version code, e.g. j50")
+    p.add_argument("--host", default="127.0.0.1", help="default 127.0.0.1 (this machine only)")
+    p.add_argument("--port", type=int, default=8000, help="default 8000")
+    p.add_argument("--model", default=DEFAULT_MODEL, help=f"Ollama model (default {DEFAULT_MODEL})")
+    p.add_argument("--ollama-url", default=OLLAMA_URL, help=f"default: {OLLAMA_URL}")
+    p.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")
+    p.set_defaults(func=serve)
 
     p = commands.add_parser("eval", help="measure how well each search method finds the answers")
     p.add_argument("spec", help="spec number, e.g. 38.300")

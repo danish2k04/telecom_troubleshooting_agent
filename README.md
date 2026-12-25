@@ -12,7 +12,7 @@ Citation-grounded question answering over 3GPP specifications (starting with TS 
 | 4 | LLM answers with citations | Done |
 | 5 | Answer evaluation | Done |
 | 6 | Experiments + adversarial review | Done (nothing beat the baseline; held-out set added) |
-| 7 | API, UI, Docker, CI | Not started |
+| 7 | API, web page, Docker, CI | Done; the Docker image was built and run locally, the CI workflow has not run on GitHub yet (see Step 7) |
 | 8 | README and demo | Not started |
 
 ## Quick start
@@ -33,7 +33,8 @@ py -3.12 -m venv .venv
 .venv\Scripts\ruff check .
 ```
 
-`search` takes `--method bm25|vector|hybrid` (default hybrid) and `-k N`.
+`search` takes `--method bm25|vector|hybrid` (default hybrid) and `-k N`. `serve` starts the HTTP
+API (Step 7; `pip install -e ".[api]"` first, which `.[dev]` already includes).
 
 `ingest` downloads the spec from the public 3GPP archive (cached in `data/raw/`), splits it into
 chunks and writes one JSON object per line. `data/` is git-ignored. Tests that need the real spec
@@ -297,6 +298,116 @@ a weak test for them. Treat the main-set numbers as slightly generous.
 claims were corrected where the reviewer found them wrong. What improved is the evaluation: there
 is now a held-out set, and the results above say which numbers to trust. Next ideas, not tried:
 a reranker, a glossary built independently of the test questions, and answer-model comparisons.
+
+## Step 7: API, Docker and CI
+
+### API
+
+`specrag serve 38.300 --version j50` starts a web service (FastAPI + uvicorn, install with
+`pip install -e ".[api]"`) on `http://127.0.0.1:8000`, the same code as the command line behind
+three endpoints. Interactive docs are at `/docs`.
+
+| Endpoint | Body | Returns |
+|---|---|---|
+| `GET /health` | none | spec, version and number of chunks loaded |
+| `POST /search` | `{"question": "...", "k": 5, "method": "hybrid"}` | the best sections with their text and score |
+| `POST /ask` | `{"question": "...", "k": 5}` | the answer, `refused`, the sections it `cited`, `warnings`, and the sources (each marked cited or not) |
+
+```
+curl -X POST http://127.0.0.1:8000/ask -H "Content-Type: application/json" ^
+     -d "{\"question\": \"How long does the UE keep a Successful PSCell report?\"}"
+```
+
+Errors: an empty or word-less question, `k` out of range (1 to 20 for search, 1 to 10 for ask, so
+the sources fit the model's window) or a question over 2000 characters gives `422`; the model server
+being down or failing gives `502` with the reason. Requests are handled one at a time, because the
+local model answers one at a time anyway. **There is no login:** by default the service listens on
+`127.0.0.1` (this machine only). Do not publish it to a network without putting authentication in
+front of it, because anyone who can reach `/ask` can use your GPU.
+
+Checked with tests (24, using a fake model server) and by hand against the real index and Ollama:
+`/ask` returned the right answer with its section marked as cited, and `502` when the model
+server was not running.
+
+### Web page
+
+Open **http://127.0.0.1:8000/** while `specrag serve` is running (nothing to install: the page is
+one HTML file served by the API). Type a question, press **Ask** (or Ctrl+Enter), or **Search
+only** to see the matching sections without calling the model. The answer shows its citations as
+buttons that open the cited section; below it are the sections the model was given, with the cited
+ones marked and opened, and any warning (for example "cites a section it was not given"). A
+question the sources cannot answer shows a "Not found" note instead of an answer. The page works
+in light and dark mode and on a phone-sized screen, and loads nothing from the internet.
+
+Checked: tests for the page (served, no external resources, never builds HTML from text), and in a
+real Edge browser, driven by script, against the real server and model: an answer with a citation
+button, an off-topic question (refusal note) and the model server being down (error note).
+Rendering with hostile text (`<img onerror=...>` in an answer, `<script>` in a section) shows it as
+plain text. Not checked: other browsers, screen readers.
+
+### Docker (built and run on Windows 11 with Docker Desktop)
+
+**Install Docker Desktop on Windows** (steps from the
+[official guide](https://docs.docker.com/desktop/setup/install/windows-install/), which lists the
+current requirements: Windows 11 23H2 or newer, or Windows 10 22H2, in the Pro, Enterprise or
+Education edition; 64-bit CPU, 8 GB RAM, virtualization enabled in the BIOS):
+
+1. Check virtualization: Task Manager, Performance tab, CPU: it must say "Virtualization: Enabled".
+   If not, turn it on in the BIOS/UEFI settings.
+2. Open PowerShell as administrator and run `wsl --install` (or `wsl --update` if WSL exists).
+   Restart if asked. Docker Desktop needs WSL 2.1.5 or newer.
+3. Download **Docker Desktop for Windows** from
+   [docker.com/products/docker-desktop](https://www.docker.com/products/docker-desktop/) (choose the
+   AMD64 build for a normal Intel/AMD PC) and run the installer. Keep "Use WSL 2" ticked. The
+   per-user install needs no administrator rights.
+4. Start Docker Desktop and accept the licence (free for personal use and education; read the terms
+   if you use it at work). Wait until it says the engine is running.
+5. In a new PowerShell: `docker --version`, then `docker run --rm hello-world`.
+
+**Then verify this project's image**, one step at a time, from the project folder:
+
+| Command | Expected |
+|---|---|
+| `docker build -t specrag .` | finishes with `naming to docker.io/library/specrag` |
+| `docker run --rm specrag --help` | the command list, including `serve` |
+| `docker run --rm --entrypoint id specrag` | a `uid` other than 0 (not root) |
+| `docker run --rm -p 8000:8000 -v ${PWD}/data:/data -v specrag-hf:/hf-cache specrag` | `Uvicorn running on http://0.0.0.0:8000` |
+| `curl.exe http://localhost:8000/health` (second terminal) | `"chunks":717` |
+| open http://localhost:8000/ and ask the PSCell question | the answer from Step 4, `[§15.5.2.8]` |
+
+(The `-v ${PWD}/data` mount reuses the chunks and index you already built on the host. The first
+search downloads the embedding model into the `specrag-hf` volume, which needs internet.)
+
+**What was checked** (Docker Desktop on Windows 11, with the existing `data/` folder mounted): the
+image builds; `--help` lists the commands; the container runs as `uid=1000(specrag)`, not root;
+`/health` returns `"chunks":717`; and `POST /ask` from the web page returned HTTP 200, which means
+the container reached Ollama on the host (an unreachable Ollama gives 502). Not checked: building
+`data/` from scratch inside the container (the second block below), a Linux or Mac host, and a
+fresh build without the Docker layer cache.
+
+**About the image.** The image holds only the code (CPU build of torch, a normal user instead of root);
+the spec data, the index and the downloaded embedding model live in mounted folders, and the answer
+model stays in Ollama on the host. On a machine without your `data/` folder, build everything
+inside the container instead (PowerShell):
+
+```
+docker build -t specrag .
+docker run --rm -v ${PWD}/data:/data -v specrag-hf:/hf-cache specrag ingest 38.300 --version j50 --data-dir /data
+docker run --rm -v ${PWD}/data:/data -v specrag-hf:/hf-cache specrag index 38.300 --version j50 --data-dir /data
+docker run --rm -p 8000:8000 -v ${PWD}/data:/data -v specrag-hf:/hf-cache specrag
+```
+
+The container reaches Ollama through `host.docker.internal`. If it reports that it cannot reach
+Ollama, try starting Ollama listening on all interfaces (environment variable
+`OLLAMA_HOST=0.0.0.0`) on the host. On the Windows machine above this was not needed. Indexing inside the container uses the
+CPU and needs internet once, to download the embedding model.
+
+### CI
+
+`.github/workflows/ci.yml` runs `ruff check .` and `pytest -q` on every push and pull request, on
+Python 3.11 and 3.12. It has not run on GitHub yet. I simulated it locally: the project copied
+without `data/`, offline, gives 447 passed and 25 skipped (the skipped tests need the real spec),
+and ruff is clean. No test calls Ollama or downloads a model, so the runner needs neither.
 
 ## Known limitations
 

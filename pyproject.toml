@@ -15,7 +15,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+api = [
+    "fastapi==0.168.4",
+    "uvicorn==0.58.0",
+]
 dev = [
+    "specrag[api]",
+    "httpx==0.29.0",  # the test client of FastAPI
     "pytest==9.2.0",
     "ruff==0.17.8",
 ]
@@ -25,6 +31,9 @@ specrag = "specrag.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+specrag = ["static/*.html"]  # the web page served by the API
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

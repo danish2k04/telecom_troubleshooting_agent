@@ -1,0 +1,180 @@
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from helpers import CHUNKS, FakeModel, FakeOllama
+from specrag import cli
+from specrag.api import MAX_QUESTION_CHARS, create_app
+from specrag.chunk import search_text
+from specrag.embed import embed_passages
+from specrag.search import Searcher
+
+
+@pytest.fixture
+def searcher():
+    model = FakeModel()
+    return Searcher(CHUNKS, embed_passages(model, [search_text(c) for c in CHUNKS]), model)
+
+
+@pytest.fixture
+def ollama():
+    fake = FakeOllama()
+    yield fake
+    fake.stop()
+
+
+@pytest.fixture
+def client(searcher, ollama):
+    return TestClient(create_app(searcher, model="m:1", ollama_url=ollama.url))
+
+
+def reply(ollama, text):
+    ollama.body = json.dumps({"message": {"role": "assistant", "content": text}})
+
+
+def test_health_says_which_spec_is_loaded(client):
+    assert client.get("/health").json() == {
+        "status": "ok",
+        "spec": "38.300",
+        "version": "j50",
+        "chunks": 3,
+    }
+
+
+def test_search_returns_the_best_sections_with_their_text(client):
+    body = client.post("/search", json={"question": "paging", "k": 2}).json()
+    assert body["question"] == "paging"
+    assert body["results"][0]["section"] == "2" and len(body["results"]) == 2
+    first = body["results"][0]
+    assert first["title"] == "Paging" and "RRC_INACTIVE" in first["text"]
+    assert first["cited"] is None  # only /ask knows what was cited
+
+
+def test_search_method_is_checked(client):
+    assert client.post("/search", json={"question": "x", "method": "magic"}).status_code == 422
+    bm25 = client.post("/search", json={"question": "paging", "method": "bm25"})
+    assert bm25.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"question": ""},
+        {"question": "x" * (MAX_QUESTION_CHARS + 1)},
+        {"question": "paging", "k": 0},
+        {"question": "paging", "k": 21},
+        {"question": 5},
+        {},
+    ],
+)
+def test_search_rejects_bad_requests(client, payload):
+    assert client.post("/search", json=payload).status_code == 422
+
+
+def test_a_question_without_words_is_a_client_error_not_a_crash(client):
+    response = client.post("/search", json={"question": "?!?"})
+    assert response.status_code == 422 and "searchable words" in response.json()["detail"]
+
+
+def test_ask_returns_answer_citations_and_marks_cited_sources(client, ollama):
+    reply(ollama, "The network pages the UE [§2].")
+    body = client.post("/ask", json={"question": "paging", "k": 2}).json()
+    assert body["answer"] == "The network pages the UE [§2]."
+    assert body["cited"] == ["2"] and body["refused"] is False and body["warnings"] == []
+    assert body["model"] == "m:1"
+    assert {s["section"]: s["cited"] for s in body["sources"]}["2"] is True
+    assert [s["cited"] for s in body["sources"]].count(False) == 1
+
+
+def test_ask_reports_a_refusal(client, ollama):
+    reply(ollama, "NOT FOUND IN THE PROVIDED SECTIONS")
+    body = client.post("/ask", json={"question": "paging", "k": 2}).json()
+    assert body["refused"] is True and body["cited"] == [] and body["warnings"] == []
+
+
+def test_ask_warns_about_a_citation_to_a_section_it_was_not_given(client, ollama):
+    reply(ollama, "Something [§99].")
+    body = client.post("/ask", json={"question": "paging", "k": 2}).json()
+    assert any("99" in w for w in body["warnings"])
+
+
+def test_ask_sends_the_question_to_the_model_server(client, ollama):
+    reply(ollama, "x [§2]")
+    client.post("/ask", json={"question": "paging", "k": 2})
+    _, payload = ollama.requests[0]
+    assert payload["model"] == "m:1"
+    assert payload["messages"][1]["content"].endswith("Question: paging")
+
+
+def test_ask_limits_k_to_what_fits_in_the_model_window(client):
+    assert client.post("/ask", json={"question": "paging", "k": 11}).status_code == 422
+
+
+def test_ask_says_bad_gateway_when_the_model_server_fails(client, ollama):
+    ollama.status = 500
+    ollama.body = json.dumps({"error": "boom"})
+    response = client.post("/ask", json={"question": "paging", "k": 2})
+    assert response.status_code == 502 and response.json()["detail"]
+
+
+def test_ask_says_bad_gateway_when_nothing_is_listening(searcher):
+    app = create_app(searcher, ollama_url="http://127.0.0.1:9")  # nothing listens on port 9
+    response = TestClient(app).post("/ask", json={"question": "paging", "k": 2})
+    assert response.status_code == 502
+
+
+def test_unknown_routes_are_404_and_wrong_methods_405(client):
+    assert client.get("/nope").status_code == 404
+    assert client.get("/ask").status_code == 405
+
+
+def test_serve_command_is_registered_and_listens_on_this_machine_only():
+    args = cli.build_parser().parse_args(["serve", "38.300", "--version", "j50"])
+    assert args.func is cli.serve
+    assert (args.host, args.port) == ("127.0.0.1", 8000)
+
+
+def test_serve_starts_uvicorn_with_the_loaded_app(tmp_path, monkeypatch):
+    import uvicorn
+
+    from helpers import write_data
+
+    write_data(tmp_path)
+    started = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, host, port: started.update(host=host, port=port))
+    argv = ["serve", "38.300", "--version", "j50", "--data-dir", str(tmp_path), "--port", "9001"]
+    assert cli.main(argv) == 0
+    assert started == {"host": "127.0.0.1", "port": 9001}
+
+
+def test_serve_explains_a_missing_index_instead_of_a_traceback(tmp_path, capsys):
+    argv = ["serve", "38.300", "--version", "j50", "--data-dir", str(tmp_path)]
+    assert cli.main(argv) == 1
+    assert "specrag ingest" in capsys.readouterr().err
+
+
+# ---------- the web page ----------
+
+
+def test_the_home_page_is_the_question_form(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert '<form id="form">' in response.text and 'id="question"' in response.text
+
+
+def test_the_page_loads_nothing_from_outside_and_never_builds_html_from_text(client):
+    page = client.get("/").text
+    assert "http://" not in page and "https://" not in page  # no fonts, scripts or trackers
+    assert "default-src 'none'" in page  # the browser enforces it as well
+    for unsafe in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
+        assert unsafe not in page  # answers and spec text are shown with textContent only
+
+
+def test_the_page_calls_the_endpoints_the_api_really_has(client):
+    page = client.get("/").text
+    for path in ('"/ask"', '"/search"'):
+        assert path in page
+    assert client.post("/ask", json={"question": "paging"}).status_code != 404
+    assert client.post("/search", json={"question": "paging"}).status_code == 200
