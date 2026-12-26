@@ -12,6 +12,13 @@ import numpy as np
 MODEL_NAME = "BAAI/bge-small-en-v1.5"
 # bge models were trained with this hint in front of *questions* (not in front of passages).
 QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
+# The models an index can be built with (`specrag index --embedding-model`), each with the hint
+# that model expects in front of questions. The index file records which model made it.
+EMBEDDING_MODELS = {
+    MODEL_NAME: QUERY_PREFIX,
+    "BAAI/bge-base-en-v1.5": QUERY_PREFIX,  # the bigger sibling of the default
+    "sentence-transformers/all-MiniLM-L6-v2": "",  # another family: no hint, 256-token limit
+}
 
 
 def load_model(name: str = MODEL_NAME):
@@ -23,7 +30,7 @@ def load_model(name: str = MODEL_NAME):
     except OSError as err:  # e.g. offline on the first run, when the model must be downloaded
         raise ValueError(
             f"Could not load the embedding model {name!r}. The first run downloads it "
-            f"(about 130 MB), so it needs internet once. Details: {err}"
+            f"(about 90-440 MB), so it needs internet once. Details: {err}"
         ) from err
 
 
@@ -33,9 +40,9 @@ def embed_passages(model, texts: list[str], batch_size: int = 32) -> np.ndarray:
     return np.asarray(vectors, dtype=np.float32)
 
 
-def embed_query(model, question: str) -> np.ndarray:
-    """Embed one question (with the bge hint). Returns a float32 vector."""
-    vector = model.encode(QUERY_PREFIX + question, normalize_embeddings=True)
+def embed_query(model, question: str, prefix: str = QUERY_PREFIX) -> np.ndarray:
+    """Embed one question (with the model's hint, bge by default). Returns a float32 vector."""
+    vector = model.encode(prefix + question, normalize_embeddings=True)
     return np.asarray(vector, dtype=np.float32)
 
 

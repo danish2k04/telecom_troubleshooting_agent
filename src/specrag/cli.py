@@ -1,15 +1,16 @@
-"""Command line: `specrag ingest | index | search | ask | serve | eval | eval-answers | judge`."""
+"""Command line: ingest, index, search, ask, serve, eval, latency, eval-answers and judge."""
 
 import argparse
 import statistics
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
 from specrag.answer import DEFAULT_MODEL, OLLAMA_URL, answer_question, format_answer
 from specrag.chunk import Chunk, chunks_path, read_jsonl, write_jsonl
 from specrag.download import DownloadError, check_spec_version, download_spec
-from specrag.embed import MODEL_NAME, load_model
+from specrag.embed import EMBEDDING_MODELS, MODEL_NAME, load_model
 from specrag.evaluation import (
     answers_path,
     check_evidence,
@@ -31,6 +32,7 @@ from specrag.judge import (
     load_labels,
     overlap_scores,
 )
+from specrag.latency import format_latency, spread_out, time_calls
 from specrag.parse import MAX_WORDS, Section, parse_docx, sections_to_chunks
 from specrag.search import CANDIDATES, METHODS, RRF_K, Searcher, build_index, index_file
 
@@ -77,8 +79,10 @@ def index(args: argparse.Namespace) -> int:
         )
     chunks = list(read_jsonl(source))
     target = index_file(args.data_dir, args.spec, args.version)
-    too_long = build_index(chunks, load_model(), target)
-    print(f"Embedded {len(chunks)} chunks into {target}")
+    name = args.embedding_model
+    model = load_model() if name == MODEL_NAME else load_model(name)
+    too_long = build_index(chunks, model, target, name)
+    print(f"Embedded {len(chunks)} chunks with {name} into {target}")
     if too_long:
         print(
             f"warning: {len(too_long)} chunks are longer than the model's input limit, so their "
@@ -236,10 +240,43 @@ def run_eval(args: argparse.Namespace) -> int:
     """Run the test set through every search method and print the metrics."""
     questions, searcher = load_checked_testset(args)
     print(
-        f"{args.spec} {args.version} | {len(questions)} questions | model {MODEL_NAME} | "
+        f"{args.spec} {args.version} | {len(questions)} questions | model {searcher.model_name} | "
         f"RRF_K {RRF_K} | candidates {CANDIDATES} | each section counts once (its best part)"
     )
     print(format_report(run_all(searcher, questions)))
+    return 0
+
+
+def run_latency(args: argparse.Namespace) -> int:
+    """Time searches and full answers on test questions (the first call of each is not counted)."""
+    if args.searches < 1 or args.answers < 0:
+        raise ValueError("--searches must be at least 1 and --answers at least 0")
+    questions, searcher = load_checked_testset(args)
+    searches = [q.question for q in spread_out(questions, args.searches)]
+    asked = [q.question for q in spread_out(questions, args.answers)] if args.answers else []
+    warm = searches[0]
+    started = time.perf_counter()
+    searcher.search(warm, k=args.k, method="hybrid", by_section=True)
+    first_search = time.perf_counter() - started
+    rows = {}
+    for method in METHODS:
+        rows[f"search ({method})"] = time_calls(
+            lambda q, m=method: searcher.search(q, k=args.k, method=m, by_section=True), searches
+        )
+    if asked:
+        def ask_one(question: str) -> object:
+            return answer_question(
+                searcher, question, k=args.k, model=args.model, base_url=args.ollama_url
+            )
+
+        print("Warming up the answer model (not counted)...", file=sys.stderr)
+        ask_one(warm)
+        rows[f"answer ({args.model})"] = time_calls(ask_one, asked)
+    print(
+        f"{args.spec} {args.version} | embedding model {searcher.model_name} | k {args.k} | "
+        f"first search, which loads the embedding model: {first_search:.2f} s"
+    )
+    print(format_latency(rows))
     return 0
 
 
@@ -275,6 +312,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = commands.add_parser("index", help="embed the chunks of an ingested spec (run once)")
     p.add_argument("spec", help="spec number, e.g. 38.300")
     p.add_argument("--version", required=True, help="archive version code, e.g. j50")
+    p.add_argument(
+        "--embedding-model",
+        choices=list(EMBEDDING_MODELS),
+        default=MODEL_NAME,
+        help=f"model that makes the vectors (default {MODEL_NAME})",
+    )
     p.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")
     p.set_defaults(func=index)
 
@@ -314,6 +357,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--testset", type=Path, help="default: ./testset/<spec>-<version>.jsonl")
     p.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")
     p.set_defaults(func=run_eval)
+
+    p = commands.add_parser("latency", help="time searches and full answers on test questions")
+    p.add_argument("spec", help="spec number, e.g. 38.300")
+    p.add_argument("--version", required=True, help="archive version code, e.g. j50")
+    p.add_argument("--testset", type=Path, help="default: ./testset/<spec>-<version>.jsonl")
+    p.add_argument("--searches", type=int, default=50, help="questions to time search on (50)")
+    p.add_argument("--answers", type=int, default=20, help="questions to time answers on (20)")
+    p.add_argument("-k", type=int, default=5, help="sections per question (default 5)")
+    p.add_argument("--model", default=DEFAULT_MODEL, help=f"Ollama model (default {DEFAULT_MODEL})")
+    p.add_argument("--ollama-url", default=OLLAMA_URL, help=f"default: {OLLAMA_URL}")
+    p.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")
+    p.set_defaults(func=run_latency)
 
     p = commands.add_parser(
         "eval-answers", help="ask the model every test question and report where answers came from"

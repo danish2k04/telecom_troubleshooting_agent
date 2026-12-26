@@ -23,7 +23,7 @@ from specrag import cli
 from specrag.chunk import Chunk, chunks_path, read_jsonl, write_jsonl
 from specrag.cli import main
 from specrag.download import DownloadError
-from specrag.embed import MODEL_NAME, save_vectors
+from specrag.embed import MODEL_NAME, load_vectors, save_vectors
 from specrag.evaluation import load_answers
 from specrag.judge import answer_sha
 from specrag.search import fingerprint, index_file
@@ -112,6 +112,26 @@ def test_cli_index_then_search(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert out.startswith("1. [3] Access")
     assert "random access preamble" in out
+
+
+def test_cli_index_with_another_embedding_model_records_it(tmp_path, monkeypatch, capsys):
+    write_jsonl(CHUNKS, chunks_path(tmp_path, "38.300", "j50"))
+    loaded = []
+    monkeypatch.setattr(
+        specrag.cli, "load_model", lambda name: loaded.append(name) or FakeModel()
+    )
+    base = ["--version", "j50", "--data-dir", str(tmp_path)]
+    name = "sentence-transformers/all-MiniLM-L6-v2"
+    assert main(["index", "38.300", *base, "--embedding-model", name]) == 0
+    assert f"with {name}" in capsys.readouterr().out
+    assert loaded == [name]
+    assert load_vectors(index_file(tmp_path, "38.300", "j50")).model_name == name
+
+
+def test_cli_index_rejects_an_unknown_embedding_model(tmp_path):
+    with pytest.raises(SystemExit) as info:
+        main(["index", "38.300", "--version", "j50", "--embedding-model", "nope/model"])
+    assert info.value.code == 2
 
 
 def test_cli_search_with_nothing_found(tmp_path, capsys):
@@ -282,6 +302,44 @@ def test_cli_eval_prints_the_settings_and_a_table_for_every_method(tmp_path, mon
     for method in ("bm25", "vector", "hybrid"):
         assert f"\n{method}" in out
     assert "not in the top 10 sections" in out
+
+
+def test_cli_eval_names_the_embedding_model_the_index_was_built_with(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(specrag.search, "load_model", lambda name: FakeModel())
+    path = write_eval_files(tmp_path)
+    write_data(tmp_path, model_name="BAAI/bge-base-en-v1.5")
+    assert main(eval_argv(tmp_path, path)) == 0
+    assert "model BAAI/bge-base-en-v1.5" in capsys.readouterr().out
+
+
+def test_cli_latency_times_searches_and_answers(tmp_path, monkeypatch, capsys, ollama):
+    monkeypatch.setattr(specrag.search, "load_model", FakeModel)
+    say(ollama, "The network pages the UE [§2].")
+    argv = [*eval_argv(tmp_path, write_eval_files(tmp_path))]
+    argv[0] = "latency"
+    code = main([*argv, "--searches", "3", "--answers", "2", "--ollama-url", ollama.url])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "embedding model" in out and "first search" in out
+    for row in ("search (bm25)", "search (vector)", "search (hybrid)", "answer (llama3.1:8b)"):
+        assert row in out
+    assert len(ollama.requests) == 3  # one warm-up plus the two timed answers
+
+
+def test_cli_latency_can_skip_the_answers(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(specrag.search, "load_model", FakeModel)
+    argv = [*eval_argv(tmp_path, write_eval_files(tmp_path))]
+    argv[0] = "latency"
+    assert main([*argv, "--searches", "2", "--answers", "0"]) == 0
+    out = capsys.readouterr().out
+    assert "search (hybrid)" in out and "answer" not in out
+
+
+def test_cli_latency_rejects_zero_searches(tmp_path, capsys):
+    argv = [*eval_argv(tmp_path, write_eval_files(tmp_path))]
+    argv[0] = "latency"
+    assert main([*argv, "--searches", "0"]) == 1
+    assert "--searches" in capsys.readouterr().err
 
 
 def test_cli_eval_without_a_test_set_file_is_a_clean_error(tmp_path, capsys):

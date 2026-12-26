@@ -7,6 +7,7 @@ from pathlib import Path
 from specrag.bm25 import BM25, tokenize
 from specrag.chunk import Chunk, chunks_path, read_jsonl, search_text
 from specrag.embed import (
+    EMBEDDING_MODELS,
     MODEL_NAME,
     embed_passages,
     embed_query,
@@ -53,14 +54,17 @@ def fingerprint(chunks: list[Chunk]) -> str:
     return digest.hexdigest()
 
 
-def build_index(chunks: list[Chunk], model, path: Path) -> list[str]:
+def build_index(
+    chunks: list[Chunk], model, path: Path, model_name: str = MODEL_NAME
+) -> list[str]:
     """Embed every chunk once and save the vectors, so searching never re-embeds them.
 
+    `model_name` is stored in the file, so a search later uses the same model.
     Returns the ids of chunks too long for the model: it silently ignores their end.
     """
     texts = [search_text(c) for c in chunks]
     vectors = embed_passages(model, texts)
-    save_vectors(path, [c.id for c in chunks], vectors, MODEL_NAME, fingerprint(chunks))
+    save_vectors(path, [c.id for c in chunks], vectors, model_name, fingerprint(chunks))
     return [chunks[i].id for i in too_long_for_model(model, texts)]
 
 
@@ -71,11 +75,14 @@ class Hit:
 
 
 class Searcher:
-    def __init__(self, chunks: list[Chunk], vectors, model=None):
+    def __init__(self, chunks: list[Chunk], vectors, model=None, model_name: str = MODEL_NAME):
         if len(chunks) != len(vectors):
             raise ValueError(f"{len(chunks)} chunks but {len(vectors)} vectors")
+        if model_name not in EMBEDDING_MODELS:
+            raise ValueError(f"unknown embedding model {model_name!r}")
         self.chunks = chunks
         self.vectors = vectors
+        self.model_name = model_name  # the model that made `vectors`; questions use it too
         self._model = model
         self.bm25 = BM25([tokenize(search_text(c)) for c in chunks])
         self._parts: dict[str, list[Chunk]] = {}  # section -> its parts in order
@@ -97,16 +104,18 @@ class Searcher:
         stored = load_vectors(vectors_path)
         if stored.ids != [c.id for c in chunks] or stored.fingerprint != fingerprint(chunks):
             raise ValueError(f"The index {vectors_path} was built from different chunks. {rebuild}")
-        if stored.model_name != MODEL_NAME:
+        if stored.model_name not in EMBEDDING_MODELS:
             raise ValueError(
-                f"The index was built with {stored.model_name}, but this code uses "
-                f"{MODEL_NAME}. {rebuild}"
+                f"The index was built with {stored.model_name}, which this code does not know "
+                f"({', '.join(EMBEDDING_MODELS)}). {rebuild}"
             )
-        return cls(chunks, stored.vectors, model)
+        return cls(chunks, stored.vectors, model, stored.model_name)
 
     def _get_model(self):
-        if self._model is None:
-            self._model = load_model()  # slow, so only when a vector search needs it
+        if self._model is None:  # slow, so only when a vector search needs it
+            self._model = (
+                load_model() if self.model_name == MODEL_NAME else load_model(self.model_name)
+            )
         return self._model
 
     def search(
@@ -123,7 +132,11 @@ class Searcher:
         pool = max(CANDIDATES, k)
         bm25_hits = self.bm25.top(query, pool) if method != "vector" else []
         vector_hits = (
-            top_k(self.vectors, embed_query(self._get_model(), question), pool)
+            top_k(
+                self.vectors,
+                embed_query(self._get_model(), question, EMBEDDING_MODELS[self.model_name]),
+                pool,
+            )
             if method != "bm25"
             else []
         )

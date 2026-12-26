@@ -11,8 +11,8 @@ Citation-grounded question answering over 3GPP specifications (starting with TS 
 | 3 | Test set + retrieval metrics | Done |
 | 4 | LLM answers with citations | Done |
 | 5 | Answer evaluation | Done |
-| 6 | Experiments + adversarial review | Done (nothing beat the baseline; held-out set added) |
-| 7 | API, web page, Docker, CI | Done; the Docker image was built and run locally and CI passes on GitHub (see Step 7) |
+| 6 | Experiments + adversarial review | Done (nothing beat the baseline, including two other embedding models; held-out set added) |
+| 7 | API, web page, Docker, CI | Done; the Docker image was built and run locally and CI passes on GitHub; speed measured (see Step 7) |
 | 8 | README and demo | Not started |
 
 ## Quick start
@@ -29,6 +29,8 @@ py -3.12 -m venv .venv
 .venv\Scripts\specrag judge 38.300 --version j50     # grades the saved answers (needs qwen2.5:7b)
 .venv\Scripts\specrag eval-answers 38.300 --version j50 --whole-sections   # experiment A (below)
 .venv\Scripts\specrag eval 38.300 --version j50 --testset testset\heldout-38300-j50.jsonl   # 40 fresh questions
+.venv\Scripts\specrag latency 38.300 --version j50   # seconds per search and per answer (needs Ollama)
+.venv\Scripts\specrag index 38.300 --version j50 --embedding-model BAAI/bge-base-en-v1.5 --data-dir data\exp-bge-base   # experiment D (copy data\chunks there first)
 .venv\Scripts\pytest -q
 .venv\Scripts\ruff check .
 ```
@@ -71,7 +73,8 @@ meets a heading or table shape it does not understand.
 - **BM25** (`bm25.py`, written from scratch): keyword scoring. Good for exact terms such as
   `RRC_INACTIVE`. The tokenizer keeps `ng-ran` whole and also as `ng` and `ran`.
 - **Embeddings** (`embed.py`): `BAAI/bge-small-en-v1.5` via sentence-transformers, 384 numbers per
-  chunk, compared by cosine similarity. Good for paraphrases.
+  chunk, compared by cosine similarity. Good for paraphrases. (Two other models were compared in
+  Step 6, experiment D; the default stayed.)
 - **Hybrid** (`search.py`): the top 100 of each, merged with Reciprocal Rank Fusion
   (`1 / (60 + rank)` per list, summed).
 - The saved vectors remember which chunks (ids and text) and which model they came from. Search
@@ -236,6 +239,49 @@ of what it then answers is wrong. Whether that is worse depends on how much a wr
 compared with a refusal; for a spec assistant I would count it as worse, but that is a judgement,
 not a measurement. k=5 stays the default because nothing else was shown to be better.
 
+### D: another embedding model (`index --embedding-model`)
+
+Same 717 chunks, same questions, only the model that makes the vectors changes. Each model has its
+own data folder (`data/exp-bge-base`, `data/exp-minilm`) and the index file records which model made
+it, so `search` and `eval` use the right one by themselves. I picked the two models before looking
+at any result:
+
+- `BAAI/bge-base-en-v1.5`: the bigger sibling of the default (768 numbers per chunk instead of 384,
+  same 512-token limit, same question hint). Indexing took about 3 minutes on the CPU.
+- `sentence-transformers/all-MiniLM-L6-v2`: a different, smaller family, no question hint, and a
+  limit of **256 tokens**. 399 of the 717 chunks are longer than that, so for most chunks the model
+  never sees the end (the default model has 12 such chunks). Indexing took 30 seconds.
+
+Hit counts out of 126 (main set) and 40 (held-out set), at hit@1 / hit@5 / hit@10:
+
+| Search | Embedding model | main set | MRR@10 | held-out | MRR@10 |
+|---|---|---|---|---|---|
+| vector only | bge-small (default) | 83 / 110 / 114 | 0.743 | 25 / 29 / 33 | 0.668 |
+| vector only | bge-base | 73 / 109 / 112 | 0.699 | 23 / 31 / 33 | 0.643 |
+| vector only | MiniLM-L6 | 72 / 100 / 110 | 0.668 | 21 / 26 / 28 | 0.577 |
+| hybrid | bge-small (default) | 85 / 109 / 116 | 0.766 | 24 / 30 / 33 | 0.678 |
+| hybrid | bge-base | 84 / 111 / 115 | 0.763 | 23 / 32 / 32 | 0.672 |
+| hybrid | MiniLM-L6 | 83 / 111 / 114 | 0.749 | 24 / 31 / 32 | 0.662 |
+
+Paraphrase questions at hit@10 with hybrid search: 43 / 42 / 41 of 52 (main set) and 13 / 12 / 12 of
+20 (held-out), for the default, bge-base and MiniLM.
+
+What it shows:
+
+- **Neither model beat the default, so it stays.** The bigger model was not better. With hybrid
+  search, which is what the system uses, no difference is significant: every exact sign test against
+  the default has p of 0.50 or more, on both question sets.
+- With vector search alone the default looks better. On the main set MiniLM lost 11 questions and
+  won 1 at hit@5 (p = 0.01), and both other models lost more questions than they won at hit@1
+  (bge-base 6 won / 16 lost, p = 0.05; MiniLM 7 / 18, p = 0.04). I ran many tests and did not adjust
+  for that, so only the largest gap should be believed. On the held-out set MiniLM is again lower
+  with vector search (hit@10: 0 won / 5 lost, p = 0.06) while bge-base is about level; none of its
+  differences reach p < 0.05.
+- MiniLM's result partly measures the truncation, not the model: it only reads the first 256
+  tokens of most chunks. I did not try shorter chunks for it.
+- BM25 hides the differences: in hybrid search it finds most of what a weaker embedding misses.
+- This compares retrieval only. I did not re-run the answers with another embedding model.
+
 ### What step 6 shows so far
 
 No setting could be told apart from the baseline at n=126. The only visible pattern is that the
@@ -344,6 +390,26 @@ real Edge browser, driven by script, against the real server and model: an answe
 button, an off-topic question (refusal note) and the model server being down (error note).
 Rendering with hostile text (`<img onerror=...>` in an answer, `<script>` in a section) shows it as
 plain text. Not checked: other browsers, screen readers.
+
+### Speed
+
+`specrag latency 38.300 --version j50` times search and full answers on test questions: 50 questions
+for search and 20 for answers, spread evenly through the test set, `k=5`, hybrid search. Each kind
+gets one warm-up call that is not counted. Measured on the development laptop (Intel i7-13620H,
+RTX 4060 laptop GPU, Windows 11), running the command directly, not in Docker. Ollama reported
+`llama3.1:8b` as 100% on the GPU with an 8192-token context.
+
+| What | calls | median (s) | p90 (s) | slowest (s) |
+|---|---|---|---|---|
+| search, hybrid | 50 | 0.017 | 0.020 | 0.022 |
+| search, BM25 only | 50 | 0.002 | 0.003 | 0.004 |
+| search, vector only | 50 | 0.013 | 0.015 | 0.016 |
+| full answer (search + `llama3.1:8b`) | 20 | 3.76 | 4.54 | 6.19 |
+
+The first search after the program starts takes 7.5 seconds, because it loads the embedding model.
+Search is under 1% of the time of an answer, so answer speed is the speed of the model. These are
+one run on warm models; I did not measure a cold Ollama start, a machine without a GPU, or the
+Docker container.
 
 ### Docker (built and run on Windows 11 with Docker Desktop)
 

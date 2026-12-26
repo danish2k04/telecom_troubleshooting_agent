@@ -3,9 +3,10 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+import specrag.search
 from helpers import CHUNKS, FakeModel, make_chunk, write_data
 from specrag.chunk import Chunk, chunks_path, write_jsonl
-from specrag.embed import QUERY_PREFIX
+from specrag.embed import MODEL_NAME, QUERY_PREFIX, load_vectors
 from specrag.search import CANDIDATES, Searcher, build_index, fingerprint, index_file, rrf
 
 # ---------- RRF ----------
@@ -246,6 +247,44 @@ def test_search_passes_the_question_unchanged_with_the_prefix(searcher):
     searcher._model.encode = lambda text, **kw: (seen.append(text), original(text, **kw))[1]
     searcher.search("Paging Q", method="vector")
     assert seen == [QUERY_PREFIX + "Paging Q"]
+
+
+def test_a_model_without_a_hint_gets_the_question_unchanged(tmp_path):
+    name = "sentence-transformers/all-MiniLM-L6-v2"
+    model = FakeModel()
+    seen = []
+    original = model.encode
+    model.encode = lambda text, **kw: (seen.append(text), original(text, **kw))[1]
+    Searcher(CHUNKS, np.zeros((3, 3), dtype=np.float32), model, name).search(
+        "Paging Q", method="vector"
+    )
+    assert seen == ["Paging Q"]
+
+
+def test_build_index_stores_the_model_name_and_load_uses_it(tmp_path, monkeypatch):
+    name = "BAAI/bge-base-en-v1.5"
+    write_data(tmp_path, model_name=name)
+    loaded = []
+    monkeypatch.setattr(
+        specrag.search, "load_model", lambda model_name: loaded.append(model_name) or FakeModel()
+    )
+    searcher = Searcher.load(tmp_path, "38.300", "j50")
+    assert searcher.model_name == name
+    searcher.search("paging", method="vector")
+    assert loaded == [name]  # the question is embedded by the model that made the index
+
+
+def test_build_index_writes_the_given_model_name(tmp_path):
+    path = tmp_path / "i.npz"
+    build_index(CHUNKS, FakeModel(), path, "BAAI/bge-base-en-v1.5")
+    assert load_vectors(path).model_name == "BAAI/bge-base-en-v1.5"
+    build_index(CHUNKS, FakeModel(), path)
+    assert load_vectors(path).model_name == MODEL_NAME  # the default
+
+
+def test_searcher_rejects_an_unknown_embedding_model():
+    with pytest.raises(ValueError, match="unknown embedding model"):
+        Searcher(CHUNKS, np.zeros((3, 3), dtype=np.float32), None, "nope/model")
 
 
 def test_title_is_indexed_by_both_methods(tmp_path):
