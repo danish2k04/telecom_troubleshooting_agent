@@ -33,7 +33,7 @@ specrag = "specrag.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-specrag = ["static/*.html"]  # the web page served by the API
+specrag = ["static/*.html", "static/fonts/*"]  # the web page and its fonts, served by the API
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -7,19 +7,26 @@ from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from specrag.answer import DEFAULT_MODEL, OLLAMA_URL, LLMError, answer_question
 from specrag.search import Searcher
 
 MAX_QUESTION_CHARS = 2000
-# The web page (src/specrag/static/index.html): one file, no external resources.
-PAGE = resources.files("specrag").joinpath("static/index.html").read_text(encoding="utf-8")
+STATIC = resources.files("specrag").joinpath("static")
+# The web page (src/specrag/static/index.html): one file, nothing loaded from other sites.
+PAGE = STATIC.joinpath("index.html").read_text(encoding="utf-8")
+# Its fonts, read once. Only these exact file names can be requested (no path is ever built from
+# the URL), so there is nothing to traverse.
+FONTS = {
+    f.name: f.read_bytes() for f in STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
+}
 # The same rules as the <meta> tag in the page, plus frame-ancestors (a <meta> tag cannot set it).
 PAGE_CSP = (
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-    "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; "
+    "frame-ancestors 'none'"
 )
 
 
@@ -96,6 +103,17 @@ def create_app(
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     async def home() -> str:
         return PAGE
+
+    @app.get("/fonts/{name}", include_in_schema=False)
+    async def font(name: str) -> Response:
+        data = FONTS.get(name)
+        if data is None:
+            raise HTTPException(status_code=404, detail="No such font")
+        return Response(
+            data,
+            media_type="font/woff2",
+            headers={"Cache-Control": "public, max-age=31536000, immutable"},
+        )
 
     @app.get("/health")
     async def health() -> dict:

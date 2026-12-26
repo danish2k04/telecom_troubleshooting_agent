@@ -250,6 +250,54 @@ def test_the_page_loads_nothing_from_outside_and_never_builds_html_from_text(cli
         assert unsafe not in page  # answers and spec text are shown with textContent only
 
 
+def page_fonts(client):
+    import re
+
+    return re.findall(r'url\("/fonts/([^"]+)"\)', client.get("/").text)
+
+
+def test_every_font_the_page_asks_for_is_served_by_this_server(client):
+    names = page_fonts(client)
+    assert len(names) == 8  # Inter x3, IBM Plex Sans x3, IBM Plex Mono x2
+    for name in names:
+        response = client.get(f"/fonts/{name}")
+        assert response.status_code == 200, name
+        assert response.headers["content-type"] == "font/woff2"
+        assert response.content[:4] == b"wOF2"  # a real woff2 file
+        assert "immutable" in response.headers["cache-control"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/fonts/nope.woff2", "/fonts/..%2Findex.html", "/fonts/%2e%2e/api.py", "/fonts/../index.html",
+     "/fonts/", "/fonts/inter-400.woff2/x", "/fonts/index.html"],
+)
+def test_only_the_listed_fonts_can_be_fetched(client, path):
+    assert client.get(path).status_code in (404, 405)
+
+
+def test_fonts_are_allowed_from_this_server_only(client):
+    assert "font-src 'self'" in client.get("/").headers["content-security-policy"]
+    assert "font-src 'self'" in client.get("/").text  # the page says the same in its <meta> tag
+    assert "font-src *" not in client.get("/").text and "data:" not in client.get("/").text
+
+
+def test_the_fonts_and_their_licence_ship_with_the_package():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    assert "static/fonts/*" in (root / "pyproject.toml").read_text(encoding="utf-8")
+    licences = (root / "src/specrag/static/fonts/LICENSES.txt").read_text(encoding="utf-8")
+    assert licences.count("SIL OPEN FONT LICENSE Version 1.1") == 3  # Inter, Plex Sans, Plex Mono
+
+
+def test_the_page_keeps_the_controls_the_old_page_had(client):
+    page = client.get("/").text
+    for element in ('id="question"', 'id="ask"', 'id="search"', 'id="k"', 'id="result"', 'id="status"'):
+        assert element in page
+    assert "<option>3</option><option selected>5</option><option>8</option>" in page  # sections
+
+
 def test_the_page_calls_the_endpoints_the_api_really_has(client):
     page = client.get("/").text
     for path in ('"/ask"', '"/search"'):

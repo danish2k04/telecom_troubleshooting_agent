@@ -452,21 +452,42 @@ could not encode the input it echoed); and one slow `/ask` made `/health` time o
 ### Web page
 
 Open **http://127.0.0.1:8000/** while `specrag serve` is running (nothing to install: the page is
-one HTML file served by the API). Type a question, press **Ask** (or Ctrl+Enter), or **Search
-only** to see the matching sections without calling the model. The answer shows its citations as
-buttons that open the cited section; below it are the sections the model was given, with the cited
-ones marked and opened, and any warning (for example "cites a section it was not given"). A
-question the sources cannot answer shows a "Not found" note instead of an answer. The page works
-in light and dark mode and on a phone-sized screen, and loads nothing from the internet. Every
-response carries `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff`, and the page also
-gets its content security policy as a real header. If the model refuses but its text still cites
-sections, the page shows that text with a warning instead of hiding it.
+one HTML file plus its fonts, served by the API). It is built for reading specifications, not as a
+chat window:
 
-Checked: tests for the page (served, no external resources, never builds HTML from text), and in a
-real Edge browser, driven by script, against the real server and model: an answer with a citation
-button, an off-topic question (refusal note) and the model server being down (error note).
-Rendering with hostile text (`<img onerror=...>` in an answer, `<script>` in a section) shows it as
-plain text. Not checked: other browsers, screen readers.
+- **Header:** the active specification (read from `/health`, for example `3GPP TS 38.300 j50`), a
+  theme toggle, and settings (theme: system, dark or light; text size). The theme is dark by
+  default. Choices are remembered in the browser.
+- **Question box:** type a question and press **Ask** (or Ctrl+Enter), or **Search only** to see the
+  matching sections without calling the model. The number of sections sits in the same bar.
+  Example questions are listed under it.
+- **Answer (left):** written in IBM Plex Sans. Each citation is a small `§15.5.2.8` marker; click it
+  and the section opens, scrolls into view and is highlighted. A marker for a section the model was
+  not given is dashed and amber. Under the answer: model, time, number of sections cited, number
+  retrieved.
+- **Retrieved sections (right, below the answer on narrow screens):** one row per section with its
+  number, title, relevance score and whether the answer cited it (a green bar and "cited"). Click a
+  row to open or close its full text. A section the answer cites starts open.
+- **While waiting:** skeleton placeholders and a running timer. A refusal, a warning and an error
+  each get their own note; a refusal that still cites sections shows its text with a warning.
+
+Fonts: Inter (interface), IBM Plex Sans (answer and specification text) and IBM Plex Mono (section
+numbers and scores). The Latin subsets are in `src/specrag/static/fonts/` under the SIL Open Font
+License (`LICENSES.txt` has the texts) and are served by the same server, so the page still loads
+nothing from other sites. Symbols outside the Latin range fall back to a system font. Every
+response carries `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff`, and the page also
+gets its content security policy as a real header; its only addition for fonts is `font-src 'self'`.
+
+Checked: tests for the page (served, no external resources, never builds HTML from text, every font
+it names is served, only listed fonts can be fetched), and in a real Edge browser, driven by script,
+against the real server and model: fonts really load and apply, no console errors or blocked
+requests, an answer with a citation marker, clicking the marker, collapsing and opening sections,
+settings, text size, theme toggle, Search only, an off-topic question (refusal note) and the model
+server being down (error note). Rendering with hostile text (`<img onerror=...>` in an answer, a
+title or a section, `<script>` tags, a made-up citation) shows it as plain text and runs nothing.
+The layout was looked at in both themes at 1440, 820 and 390 px wide, with no sideways scrolling at
+390 px. Not checked: browsers other than Edge, screen readers, screens narrower than 390 px. The page
+uses recent CSS and DOM features (`inert`, animating grid rows), so it needs a current browser.
 
 ### Speed
 
@@ -556,9 +577,9 @@ Python 3.12. The first run on GitHub failed on Python 3.11 because the pinned `n
 missed this. The project now requires Python 3.12 and CI tests only 3.12; the second run (commit
 `e73f4c3`) passed on GitHub in 1 min 53 s. Since then the workflow also got `permissions: contents:
 read`, a 20-minute timeout and a pinned torch version; those changes have not run on GitHub yet.
-Run locally on the current code, the project copied without `data/` gives 502 passed and 25 skipped
+Run locally on the current code, the project copied without `data/` gives 513 passed and 25 skipped
 (the skipped tests need the real spec, so CI never checks the test questions against the real
-spec), 527 passed with `data/` present, and ruff is clean. No test
+spec), 538 passed with `data/` present, and ruff is clean. No test
 calls Ollama or downloads a model, so the runner needs neither. CI does not build the Docker image
 and tests on Linux only.
 
