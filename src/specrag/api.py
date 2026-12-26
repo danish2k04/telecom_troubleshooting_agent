@@ -5,8 +5,9 @@ from importlib import resources
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from specrag.answer import DEFAULT_MODEL, OLLAMA_URL, LLMError, answer_question
@@ -15,6 +16,11 @@ from specrag.search import Searcher
 MAX_QUESTION_CHARS = 2000
 # The web page (src/specrag/static/index.html): one file, no external resources.
 PAGE = resources.files("specrag").joinpath("static/index.html").read_text(encoding="utf-8")
+# The same rules as the <meta> tag in the page, plus frame-ancestors (a <meta> tag cannot set it).
+PAGE_CSP = (
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
 
 
 class SearchRequest(BaseModel):
@@ -66,12 +72,33 @@ def create_app(
     # keeps the embedding model free of concurrent calls.
     lock = threading.Lock()
 
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, err: RequestValidationError) -> JSONResponse:
+        # FastAPI's own 422 echoes the rejected input back. That can be megabytes, and a value
+        # such as NaN cannot be written as JSON at all. Say what is wrong, not what was sent.
+        problems = [
+            {"loc": list(e["loc"]), "msg": str(e["msg"]), "type": e["type"]} for e in err.errors()
+        ]
+        return JSONResponse(status_code=422, content={"detail": problems})
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if request.url.path == "/":
+            response.headers["Content-Security-Policy"] = PAGE_CSP
+        return response
+
+    # `async def` runs on the event loop, not in the pool of worker threads. A long /ask holds
+    # one worker per waiting request, and these two must still answer while that happens.
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-    def home() -> str:
+    async def home() -> str:
         return PAGE
 
     @app.get("/health")
-    def health() -> dict:
+    async def health() -> dict:
         return {"status": "ok", "spec": spec, "version": version, "chunks": len(searcher.chunks)}
 
     @app.post("/search", response_model=SearchResponse)

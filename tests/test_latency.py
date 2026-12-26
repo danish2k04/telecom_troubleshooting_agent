@@ -40,6 +40,11 @@ def test_spread_out_needs_at_least_one():
         spread_out([1, 2, 3], 0)
 
 
+def test_format_latency_reports_the_median_not_the_mean():
+    text = format_latency({"search": [0.1, 0.1, 0.1, 1.0]})  # mean 0.325, median 0.1
+    assert text.splitlines()[1].split() == ["search", "4", "0.100", "1.000", "1.000"]
+
+
 def test_format_latency_shows_median_p90_and_slowest():
     text = format_latency({"search (hybrid)": [0.1, 0.2, 0.3, 0.4], "answer": [2.0, 4.0]})
     lines = text.splitlines()

@@ -3,7 +3,7 @@ import json
 import pytest
 
 from helpers import CHUNKS, FakeModel, FakeOllama
-from specrag.chunk import search_text
+from specrag.chunk import Chunk, search_text
 from specrag.embed import embed_passages
 from specrag.evaluation import AnswerRecord, Question
 from specrag.judge import (
@@ -17,6 +17,7 @@ from specrag.judge import (
     answer_sha,
     auc,
     check_labels_match,
+    cited_source_text,
     correctness_messages,
     format_agreement,
     format_judged_summary,
@@ -308,6 +309,35 @@ def test_reference_recall_is_the_share_of_the_reference_words_the_answer_contain
     assert reference_recall(reference, "The report is kept 48 hours") == pytest.approx(2 / 3)
     assert reference_recall(reference, "Something else entirely") == 0.0
     assert reference_recall("the of and", "anything") == 0.0  # no content words to find
+
+
+def two_part_searcher():
+    chunks = [
+        Chunk("a:1", "s", "v", "1", "Handover", "Handover", 1, 2, "intro words first part"),
+        Chunk("a:2", "s", "v", "1", "Handover", "Handover", 2, 2, "handover handover handover"),
+        Chunk("b", "s", "v", "2", "Other", "Other", 1, 1, "handover once"),
+    ]
+    model = FakeModel()
+    return Searcher(chunks, embed_passages(model, [search_text(c) for c in chunks]), model)
+
+
+def test_cited_source_text_is_the_text_the_answering_model_was_given():
+    record = AnswerRecord("q", "keyword", "handover", ("1",), "t", ("1", "2"), ("1",), (), False,
+                          False, True)
+    searcher = two_part_searcher()
+    best_part = cited_source_text(searcher, record, k=2)
+    assert best_part in (
+        "[§1] Handover\nhandover handover handover",
+        "[§1] Handover\nintro words first part",
+    )  # one part only: whichever ranks best
+    whole = cited_source_text(searcher, record, k=2, whole_sections=True)
+    assert whole == "[§1] Handover\nintro words first part\nhandover handover handover"
+
+
+def test_cited_source_text_skips_sections_the_model_was_not_given():
+    record = AnswerRecord("q", "keyword", "handover", ("1",), "t", ("1",), ("1", "99"), (), False,
+                          False, True)
+    assert cited_source_text(two_part_searcher(), record, k=2).count("[§") == 1
 
 
 def test_reference_recall_ignores_citation_tags_and_plurals():

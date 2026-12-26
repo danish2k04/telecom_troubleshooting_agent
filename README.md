@@ -35,6 +35,12 @@ py -3.12 -m venv .venv
 .venv\Scripts\ruff check .
 ```
 
+Run these from the project folder. `ask`, `eval-answers`, `judge` and `latency` (with answers) need
+Ollama running and the models pulled (`ollama pull llama3.1:8b`; `qwen2.5:7b` for `judge`), see Step 4.
+Commands that load the embedding model print a harmless "unauthenticated requests to the HF Hub"
+warning, and `index` prints a note about chunks over the model's token limit (see Known limitations).
+The last `index` line is experiment D and writes to its own folder, not to `data/`.
+
 `search` takes `--method bm25|vector|hybrid` (default hybrid) and `-k N`. `serve` starts the HTTP
 API (Step 7; `pip install -e ".[api]"` first, which `.[dev]` already includes).
 
@@ -84,9 +90,13 @@ meets a heading or table shape it does not understand.
 
 `specrag eval 38.300 --version j50` runs the 126 questions in `testset/38300-j50.jsonl` through each
 method. Each question has the section(s) that answer it and a quote from that section, and a test
-checks that every quote really is in the spec and in no other section. 74 questions use the spec's
-own words (`keyword`), 52 are everyday-language paraphrases (`paraphrase`, sharing under 70% of
-their content words with the answer). A section counts once, however many parts it was split into.
+checks that every quote really is in the spec and in no other section. 74 questions are labelled
+`keyword` and 52 `paraphrase`. The split is by word overlap, not by who would ask the question: a
+question is a paraphrase when it shares under 70% of its content words with the gold section, and
+that 70% cut was chosen after looking at the first 99 questions. All questions were written by
+reading the gold passage, so the keyword scores are an upper bound that mostly tests word
+matching; the paraphrase scores are the more honest retrieval figure. A section counts once,
+however many parts it was split into.
 
 | Method | hit@1 | hit@5 | hit@10 | MRR@10 | paraphrase hit@10 |
 |--------|-------|-------|--------|--------|-------------------|
@@ -98,11 +108,19 @@ hit@k = the right section is among the top k results. Settings: model `bge-small
 RRF constant 60, 100 candidates per method.
 
 How to read it: on keyword questions BM25 is already near-perfect (73/74 at hit@3). The methods
-differ on paraphrases, where hybrid finds the most (43/52 vs 37/52 for BM25 at hit@10). Even so,
-no gap is statistically significant: on the questions only one method found, hybrid beat BM25 at
-hit@10 by 7 to 1 (sign test p = 0.07), and every other pair is closer. BM25 and embeddings each
-find about 15 questions the other misses at hit@1, which is why combining them is worth trying.
-6 questions are missed by every method (q05, q23, q34, q103, q116, q124).
+differ on paraphrases, where hybrid finds the most (43/52 vs 37/52 for BM25 at hit@10). Only one
+comparison between methods reaches p < 0.05: hybrid beat BM25 at hit@3 by 9 questions to 1 (exact
+sign test on the questions where they differ, p = 0.02, not adjusted for the many comparisons made).
+At hit@10 the same comparison is 7 to 1 (p = 0.07), and every other pair of methods and cutoffs has
+p of 0.22 or more. So hybrid is at least as good as either part and never clearly worse, but it is
+not proven better. BM25 and embeddings each find about 15 questions the other misses at hit@1,
+which is why combining them is worth trying. 6 questions are missed by every method (q05, q23,
+q34, q103, q116, q124).
+
+How precise are these numbers? With 126 questions, hybrid hit@5 is 87% with a 95% interval (Wilson)
+of 79% to 91%, hit@10 is 92% (86% to 96%), and paraphrase hit@10 is 83% (70% to 91%). A difference
+of a few questions between two settings is inside that noise, and "not significant" in this README
+means "cannot tell", not "equal".
 
 ## Step 4: answers with citations
 
@@ -136,11 +154,20 @@ the model was given:
 
 The model never cited a section it was not given (0 of 126). Four of the six refusals despite a
 retrieved section were correct behaviour: the long section's relevant half had not been sent. Section-level
-hit@k from step 3 therefore overstates how often the answer text reaches the model.
+hit@k from step 3 therefore overstates how often the answer text reaches the model. (The table
+counts 18 refusals; the labels below count 19, because the model answered q60 and also wrote the
+refusal phrase, and the label calls that a refusal.)
 
-**Hand labels.** I read all 126 answers against the reference sentence and the cited text
+**Labels.** Claude (the AI assistant that helped build this project) read all 126 answers against
+the reference sentence and the cited text and wrote the labels
 (`testset/labels-38300-j50-llama3.1-8b-k5.jsonl`): 97 correct, 6 partial, 4 wrong, 19 refused; 8
-answers are not supported by the section they cite. "Cited the right section" is a generous measure:
+answers are not supported by the section they cite. This is one labeller, not blind (it knew which
+run each answer came from), and nobody else has re-labelled them. A few labels are debatable, for
+example q113 is "correct" although its cited section never mentions the fact (the model was right
+by luck; its label says so). Only these k=5
+labels are saved as a file. The experiments below (A, C and the held-out answers) were labelled the
+same way, but those labels were not saved, so those tables cannot be re-checked from this
+repository. "Cited the right section" is a generous measure:
 100 answers pass it, but only 92 of those are fully correct and supported. Five of the eight
 unsupported answers pass it, for example one that says "one tag" and cites a handover section that
 never mentions tags.
@@ -149,7 +176,7 @@ never mentions tags.
 
 | Judge | Finds bad answers | Cost of that |
 |---|---|---|
-| `qwen2.5:7b` as correctness judge | 9 of 10 partial/wrong | calls 30 of 97 correct answers partial |
+| `qwen2.5:7b` as correctness judge | 9 of 10 partial/wrong | calls 33 of 97 correct answers not correct (30 partial, 3 wrong) |
 | `qwen2.5:7b` as support judge | 3 of 8 unsupported | 8 false alarms on 98 supported answers |
 | word overlap: reference found in the answer | AUC 0.85 | no model, repeatable |
 | word overlap: answer words not in its sources | AUC 0.80 | no model, repeatable |
@@ -157,15 +184,19 @@ never mentions tags.
 When the LLM judge says "correct" it is right 64 times out of 65, but it is too strict to be used as
 the grade, and "always supported" would agree with the labels 92% of the time, so its support verdicts
 are not trusted. Only 10 answers are partial or wrong and 8 unsupported, so every number in this table
-rests on very few examples. The hand labels are the reference; the overlap scores are the automatic
-signal to compare configurations with, and a change that moves answers should be re-labelled by hand.
+rests on very few examples. The overlap score also compares the answer with the same reference
+sentence the labeller used, and 51 of the 97 correct answers contain that sentence word for word,
+so treat it as "consistent with the labels", not as a validated metric. The labels are the reference; the overlap scores are the
+automatic signal to compare configurations with, and a change that moves answers should be
+re-labelled.
 
 ## Step 6: experiments
 
 Rules: change one thing, keep everything else, compare with the step-5 baseline (hybrid search, k=5,
-one best part per section, `llama3.1:8b`, 126 questions, hand labels 97 correct / 6 partial / 4 wrong
+one best part per section, `llama3.1:8b`, 126 questions, labels 97 correct / 6 partial / 4 wrong
 / 19 refused). The problems were found by reading this same test set, so gains are likely a little
-optimistic. Differences of a few questions are noise at n=126.
+optimistic. Differences of a few questions are noise at n=126, and a study this size can only
+detect large differences: "no significant difference" below means "cannot tell".
 
 ### A: give the model every part of a long section (`--whole-sections`)
 
@@ -178,7 +209,7 @@ fit keep their best part). Same retrieved sections for all 126 questions; only t
 |---|---|---|
 | answer text was in the prompt | 101 | 107 |
 | right section, wrong half sent | 8 | 2 |
-| hand-labelled correct / partial / wrong / refused | 97 / 6 / 4 / 19 | 98 / 8 / 6 / 14 |
+| labelled correct / partial / wrong / refused | 97 / 6 / 4 / 19 | 98 / 8 / 6 / 14 |
 
 Result: it does what it was built for (q42, q63, q101 were refused before and are now answered
 correctly), but it is **not a clear improvement overall**. 56 of 126 answers changed in wording, and
@@ -225,16 +256,19 @@ but whose outcome did not were only scanned for lost detail).
 "Bad among answered" = (partial + wrong) / (correct + partial + wrong). It is only a rough guide:
 refusing more shrinks both the top and the bottom of the ratio, and it counts a partial answer the
 same as a wrong one. Against k=5 the differences are not significant (exact Fisher test: k=3
-p = 0.40, k=8 p = 0.22, A p = 0.52).
+p = 0.40, k=8 p = 0.22, A p = 0.52). That test treats the three runs as different groups of
+questions, but they are the same 126 questions, so a paired test would be the right one. I could not
+redo it that way because the labels for these runs were not saved. The 95% intervals for "bad among
+answered" overlap heavily (k=5: 5% to 16%, k=8: 10% to 23%), so "the model answers wrongly more
+often with more text" is a suggestion, not a finding.
 
 What the answers show. At k=8 the model refuses 8 fewer questions. It gets 4 of them right (q07,
 q44, q118, q112; q07 cites a section it was not given), but 5 answers become wrong (q18, q23, q26,
 q70, q80), q36 becomes partial, q37 loses its key detail, and q102 and q113 turn into refusals
 (q124, wrong before, also becomes a refusal). So wrong goes from 4 to 8 and correct stays at 97.
-Four answers both answer and say "not found" (baseline: 2). At k=3 the model loses q120 because the
-right section is no longer in the top 3, but q18 and q84 become wrong and q117 a refusal even though
-the right section was given, and q113 turns into a refusal; so some of the loss is the model, not
-retrieval. Reading: giving the model more text mainly moves it from refusing to answering, and part
+Four answers both answer and say "not found" (baseline: 2). At k=3 the model loses q120 and q113
+because the right section is no longer in the top 3, but q18 and q84 become wrong and q117 a refusal
+even though the right section was given; so some of the loss is the model, not retrieval. Reading: giving the model more text mainly moves it from refusing to answering, and part
 of what it then answers is wrong. Whether that is worse depends on how much a wrong answer costs
 compared with a refusal; for a spec assistant I would count it as worse, but that is a judgement,
 not a measurement. k=5 stays the default because nothing else was shown to be better.
@@ -250,7 +284,8 @@ at any result:
   same 512-token limit, same question hint). Indexing took about 3 minutes on the CPU.
 - `sentence-transformers/all-MiniLM-L6-v2`: a different, smaller family, no question hint, and a
   limit of **256 tokens**. 399 of the 717 chunks are longer than that, so for most chunks the model
-  never sees the end (the default model has 12 such chunks). Indexing took 30 seconds.
+  never sees the end (the default model has 12 chunks over its own 512-token limit). Indexing took
+  30 seconds.
 
 Hit counts out of 126 (main set) and 40 (held-out set), at hit@1 / hit@5 / hit@10:
 
@@ -268,26 +303,29 @@ Paraphrase questions at hit@10 with hybrid search: 43 / 42 / 41 of 52 (main set)
 
 What it shows:
 
-- **Neither model beat the default, so it stays.** The bigger model was not better. With hybrid
-  search, which is what the system uses, no difference is significant: every exact sign test against
-  the default has p of 0.50 or more, on both question sets.
+- **Neither model beat the default, so it stays.** With hybrid search, which is what the system
+  uses, no difference is significant: every exact sign test against the default has p of 0.50 or
+  more, on both question sets. That means "cannot tell" for the bigger model, not "equal".
 - With vector search alone the default looks better. On the main set MiniLM lost 11 questions and
   won 1 at hit@5 (p = 0.01), and both other models lost more questions than they won at hit@1
-  (bge-base 6 won / 16 lost, p = 0.05; MiniLM 7 / 18, p = 0.04). I ran many tests and did not adjust
-  for that, so only the largest gap should be believed. On the held-out set MiniLM is again lower
-  with vector search (hit@10: 0 won / 5 lost, p = 0.06) while bge-base is about level; none of its
-  differences reach p < 0.05.
-- MiniLM's result partly measures the truncation, not the model: it only reads the first 256
-  tokens of most chunks. I did not try shorter chunks for it.
+  (bge-base 6 won / 16 lost, p = 0.05; MiniLM 7 / 18, p = 0.04). I ran 12 such tests on the main
+  set and did not adjust for that; with a Bonferroni correction (a p-value must be below 0.05/12,
+  about 0.004) none of them would count, so read these as suggestive. On the held-out set MiniLM is
+  again lower with vector search (hit@10: 0 won / 5 lost, p = 0.06) while bge-base is about level;
+  none of its differences reach p < 0.05.
+- MiniLM's result may partly reflect the truncation rather than the model: it only reads the first
+  256 tokens of most chunks. I did not test this with shorter chunks.
 - BM25 hides the differences: in hybrid search it finds most of what a weaker embedding misses.
 - This compares retrieval only. I did not re-run the answers with another embedding model.
 
 ### What step 6 shows so far
 
-No setting could be told apart from the baseline at n=126. The only visible pattern is that the
-model's behaviour (answer vs refuse) changes whenever it is given more text: it answers more, and
-some of those new answers are wrong. Not tried: RRF constant and candidate pool (search only),
-prompt wording, overlapping parts, other answer models.
+No setting beat the baseline at n=126. With hybrid search (the default) none could be told apart
+from it; only the weaker vector-only searches with other embedding models looked worse. The only
+visible pattern is that the model's behaviour (answer vs refuse) changes whenever it is given more
+text: it answers more, and some of those new answers are wrong. Not tried by me: candidate pool
+size, overlapping parts, other answer models. The reviewers below tried an RRF constant of 20 and
+four prompt variants.
 
 ### Adversarial review and a held-out test set
 
@@ -308,7 +346,7 @@ written to be hard, so part of the gap below is difficulty and not only overfitt
 | paraphrase hit@10 | 43/52 (83%) | 13/20 (65%) |
 
 Keyword questions are solved; paraphrases are the weakness, and the main set probably flatters us.
-With the answer text in the prompt, the model got 27 of 30 held-out questions right (hand-labelled;
+With the answer text in the prompt, the model got 27 of 30 held-out questions right (labelled by Claude, not saved as a file;
 2 partial, 1 refused although the text was there); 10 of 40 never got the answer text (main set: 25
 of 126). Search is the weaker half.
 
@@ -324,8 +362,8 @@ so the prefix stays. The reviewer found the main cause of misses to be vocabular
 fix; a synonym glossary or a reranker might, but a glossary built from these questions would be
 overfit and no reranker model was available offline.
 
-**Prompt changes tried by the reviewer** (four variants, one change each, same retrieval, hand-
-checked): require a verbatim quote (`quote`), cite the heading above the text, "answer only what is
+**Prompt changes tried by the reviewer** (four variants, one change each, same retrieval,
+checked by reading the answers): require a verbatim quote (`quote`), cite the heading above the text, "answer only what is
 asked", and "never mix an answer and the refusal phrase". Each moved 2 to 5 of 126 answers, within
 noise. `quote` gave fewer wrong answers (94 correct / 6 partial / 2 wrong / 24 refused) but also
 3 fewer correct and 5 more refusals. On the 40 held-out questions it did not win either: current
@@ -345,13 +383,43 @@ claims were corrected where the reviewer found them wrong. What improved is the 
 is now a held-out set, and the results above say which numbers to trust. Next ideas, not tried:
 a reranker, a glossary built independently of the test questions, and answer-model comparisons.
 
+### A second review, after step 7
+
+Five more read-only reviewers (separate Claude agents) attacked the finished project from different
+sides: the code and API (bad inputs, security), the test suite, the README's numbers, the
+evaluation method, and a fresh user following the Quick start. I reproduced each finding before
+fixing it.
+
+- **Bugs fixed:** a lone surrogate character or `"k": NaN` caused a `500`; one slow `/ask` blocked
+  `/health`; a refusal that still cited sections hid its text; oddly written citations such as
+  `[§9.2.5 or §6.5]` were silently dropped; `--port 70000` crashed with a traceback. The Docker and
+  CI files got a pinned torch version, a local-only port, `permissions: contents: read` and a
+  timeout. The new citation rules change none of the 586 saved answers, so no number moved.
+- **README corrected:** a wrongly stated "no significant gap" (hybrid beats BM25 at hit@3), a q113
+  misattribution, a stale test count, and wording that said more than the data shows. Confidence
+  intervals, the way the questions were written, and who made the labels are now stated.
+- **Test suite:** a reviewer planted 108 small bugs in a copy of the code by hand; 17 were not
+  caught by any test, and the reviewer counted 13 of those as real gaps (for example
+  `--whole-sections` on `ask` was never tested, and the latency table could report the mean as the
+  median). I wrote tests for them and re-ran 22 planted bugs, 15 of the 17 that had survived plus
+  7 for my own fixes; every one is now caught. Two survivors were not retested: removing the lock
+  (concurrency is not covered by these tests) and a citation-stripping call in one overlap score.
+  The reviewer's claim that a trailing slash in the Ollama address was untested was right in
+  effect: the fake server hides that mistake, so the test now checks the address the client builds.
+- **Fresh user:** following the Quick start from scratch reproduced the chunks and the index
+  exactly.
+
+Not changed: there is no `Host` check or API key (the service is documented as local-only), and
+CI cannot run the 25 tests that need the real spec.
+
 ## Step 7: API, Docker and CI
 
 ### API
 
 `specrag serve 38.300 --version j50` starts a web service (FastAPI + uvicorn, install with
 `pip install -e ".[api]"`) on `http://127.0.0.1:8000`, the same code as the command line behind
-three endpoints. Interactive docs are at `/docs`.
+three endpoints. Interactive docs are at `/docs` (FastAPI loads that page's own files from a public
+CDN, so it stays blank without internet; the main page at `/` loads nothing external).
 
 | Endpoint | Body | Returns |
 |---|---|---|
@@ -365,15 +433,21 @@ curl -X POST http://127.0.0.1:8000/ask -H "Content-Type: application/json" ^
 ```
 
 Errors: an empty or word-less question, `k` out of range (1 to 20 for search, 1 to 10 for ask, so
-the sources fit the model's window) or a question over 2000 characters gives `422`; the model server
-being down or failing gives `502` with the reason. Requests are handled one at a time, because the
-local model answers one at a time anyway. **There is no login:** by default the service listens on
-`127.0.0.1` (this machine only). Do not publish it to a network without putting authentication in
-front of it, because anyone who can reach `/ask` can use your GPU.
+the sources fit the model's window) or a question over 2000 characters gives `422`, and the reply
+names the problem without repeating the input; the model server being down or failing gives `502`
+with the reason. Search and answer requests are handled one at a time, because the local model
+answers one at a time anyway. `/health` and the page answer immediately even while a long answer is
+running. **There is no login:** by default the service listens on `127.0.0.1` (this machine only).
+Do not publish it to a network without putting authentication in front of it, because anyone who
+can reach `/ask` can use your GPU. There is no check of the `Host` header and no limit on the size
+of a request body.
 
-Checked with tests (24, using a fake model server) and by hand against the real index and Ollama:
-`/ask` returned the right answer with its section marked as cited, and `502` when the model
-server was not running.
+Checked with tests (`tests/test_api.py`, using a fake model server) and by hand against the real
+index and Ollama: `/ask` returned the right answer with its section marked as cited, and `502` when
+the model server was not running. A reviewer's attack found three bugs that are now fixed and
+tested: a question with a lone surrogate character, or `"k": NaN`, caused a `500` (the error reply
+could not encode the input it echoed); and one slow `/ask` made `/health` time out. With one 24-second
+`/ask` running and 60 searches waiting, `/health` and the page answered in about 15 ms.
 
 ### Web page
 
@@ -383,7 +457,10 @@ only** to see the matching sections without calling the model. The answer shows 
 buttons that open the cited section; below it are the sections the model was given, with the cited
 ones marked and opened, and any warning (for example "cites a section it was not given"). A
 question the sources cannot answer shows a "Not found" note instead of an answer. The page works
-in light and dark mode and on a phone-sized screen, and loads nothing from the internet.
+in light and dark mode and on a phone-sized screen, and loads nothing from the internet. Every
+response carries `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff`, and the page also
+gets its content security policy as a real header. If the model refuses but its text still cites
+sections, the page shows that text with a warning instead of hiding it.
 
 Checked: tests for the page (served, no external resources, never builds HTML from text), and in a
 real Edge browser, driven by script, against the real server and model: an answer with a citation
@@ -437,7 +514,7 @@ Education edition; 64-bit CPU, 8 GB RAM, virtualization enabled in the BIOS):
 | `docker build -t specrag .` | finishes with `naming to docker.io/library/specrag` |
 | `docker run --rm specrag --help` | the command list, including `serve` |
 | `docker run --rm --entrypoint id specrag` | a `uid` other than 0 (not root) |
-| `docker run --rm -p 8000:8000 -v ${PWD}/data:/data -v specrag-hf:/hf-cache specrag` | `Uvicorn running on http://0.0.0.0:8000` |
+| `docker run --rm -p 127.0.0.1:8000:8000 -v ${PWD}/data:/data -v specrag-hf:/hf-cache specrag` | `Uvicorn running on http://0.0.0.0:8000` |
 | `curl.exe http://localhost:8000/health` (second terminal) | `"chunks":717` |
 | open http://localhost:8000/ and ask the PSCell question | the answer from Step 4, `[§15.5.2.8]` |
 
@@ -460,13 +537,16 @@ inside the container instead (PowerShell):
 docker build -t specrag .
 docker run --rm -v ${PWD}/data:/data -v specrag-hf:/hf-cache specrag ingest 38.300 --version j50 --data-dir /data
 docker run --rm -v ${PWD}/data:/data -v specrag-hf:/hf-cache specrag index 38.300 --version j50 --data-dir /data
-docker run --rm -p 8000:8000 -v ${PWD}/data:/data -v specrag-hf:/hf-cache specrag
+docker run --rm -p 127.0.0.1:8000:8000 -v ${PWD}/data:/data -v specrag-hf:/hf-cache specrag
 ```
 
 The container reaches Ollama through `host.docker.internal`. If it reports that it cannot reach
 Ollama, try starting Ollama listening on all interfaces (environment variable
-`OLLAMA_HOST=0.0.0.0`) on the host. On the Windows machine above this was not needed. Indexing inside the container uses the
-CPU and needs internet once, to download the embedding model.
+`OLLAMA_HOST=0.0.0.0`) on the host. On the Windows machine above this was not needed. On Linux,
+`host.docker.internal` also needs `--add-host=host.docker.internal:host-gateway` (not tested).
+Indexing inside the container uses the CPU and needs internet once, to download the embedding
+model. The commands publish the port as `127.0.0.1:8000`, so only this machine can reach it; plain
+`-p 8000:8000` would open the service, which has no login, to your whole network.
 
 ### CI
 
@@ -474,15 +554,19 @@ CPU and needs internet once, to download the embedding model.
 Python 3.12. The first run on GitHub failed on Python 3.11 because the pinned `numpy==2.5.5` needs
 3.12, although `pyproject.toml` said 3.11 was allowed. My local simulation ran only on 3.12, so it
 missed this. The project now requires Python 3.12 and CI tests only 3.12; the second run (commit
-`e73f4c3`) passed on GitHub in 1 min 53 s. The local simulation (project copied without `data/`, offline) gives 447
-passed and 25 skipped (the skipped tests need the real spec), and ruff is clean. No test calls
-Ollama or downloads a model, so the runner needs neither.
+`e73f4c3`) passed on GitHub in 1 min 53 s. Since then the workflow also got `permissions: contents:
+read`, a 20-minute timeout and a pinned torch version; those changes have not run on GitHub yet.
+Run locally on the current code, the project copied without `data/` gives 502 passed and 25 skipped
+(the skipped tests need the real spec, so CI never checks the test questions against the real
+spec), 527 passed with `data/` present, and ruff is clean. No test
+calls Ollama or downloads a model, so the runner needs neither. CI does not build the Docker image
+and tests on Linux only.
 
 ## Known limitations
 
 - The embedding model reads at most 512 tokens. 12 of the 717 chunks are longer, so their last
-  part is not reflected in their vector. `specrag index` lists them. Lowering `--max-words` fixes
-  this (experiment B) but did not change the search scores.
+  part is not reflected in their vector. `specrag index` lists them. Lowering `--max-words` to 200
+  or 150 reduces this to 1 chunk (experiment B) but did not change the search scores.
 - A long section is cut between paragraphs, which can fall in the middle of a list. A part may then
   start with list items whose introducing sentence is in the previous part. The `path` field gives
   the section context. Overlapping parts was not tried.
@@ -490,5 +574,9 @@ Ollama or downloads a model, so the runner needs neither.
   (experiments A and C), but the differences are not statistically significant.
 - The main test set has a few flawed questions (listed under "Adversarial review") and was used to
   find these problems, so its numbers are optimistic, and with 126 questions a
-  difference of a few answers is noise. Hand labels are one person's judgement, made knowing which
-  answers were variants.
+  difference of a few answers is noise. All questions, including the held-out ones, were written by
+  reading the spec passage they ask about, so they are easier than real user questions.
+- The answer labels were made by one labeller (Claude), not blind to which run an answer came from,
+  and only the k=5 labels are saved as a file.
+- The citation check only verifies that a cited section was given to the model, not that the section
+  supports the claim next to it.

@@ -49,8 +49,9 @@ def build_messages(question: str, hits: Sequence[Hit]) -> list[dict[str, str]]:
 
 # ---------- checking the citations in an answer ----------
 
-SECTION_RE = re.compile(r"(?:\d+|[A-Z])(?:\.\d+[a-zA-Z]?)*")  # 4.3.1.1, 16.3.3a, A.1, A
+SECTION_RE = re.compile(r"(?:[0-9]+|[A-Z])(?:\.[0-9]+[a-zA-Z]?)*")  # 4.3.1.1, 16.3.3a, A.1, A
 CITATION_RE = re.compile(r"\[§([^\[\]]*)\]")  # [§9.2.5] or [§9.2.5, §6.5]
+CITATION_SEPARATORS = re.compile(r"[;,/]|\band\b|\bor\b")  # [§9.2.5 or §6.5], [§9.2.5/§6.5]
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,7 @@ class CitationReport:
     unknown: tuple[str, ...]  # cited sections that were NOT among the sources: fabricated
     refused: bool  # the model said the sources do not contain the answer
     contradictory: bool = False  # it answered AND also wrote the refusal phrase somewhere
+    unparsed: tuple[str, ...] = ()  # citation items that are not a section number: not checked
 
     @property
     def problems(self) -> list[str]:
@@ -66,6 +68,8 @@ class CitationReport:
         found = []
         if self.unknown:
             found.append(f"cites sections it was not given: {', '.join(self.unknown)}")
+        if self.unparsed:
+            found.append(f"has citations that could not be read: {', '.join(self.unparsed)}")
         if self.contradictory:
             found.append("gives an answer but also says the answer is not in the sources")
         if not self.refused and not self.cited:
@@ -82,26 +86,44 @@ def is_refusal(answer: str) -> bool:
     return answer.strip().strip("\"'*").upper().startswith(NOT_FOUND)
 
 
-def cited_sections(answer: str) -> tuple[str, ...]:
-    """The sections cited as [§...] in the answer, in order of first appearance."""
+def parse_citations(answer: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(sections cited as [§...], citation items that are not a section number).
+
+    Both are in order of first appearance. An item such as "see also 6.5" is reported as
+    unparsed instead of being dropped, so a made-up section cannot hide inside it.
+    """
     found: dict[str, None] = {}  # a dict keeps order and drops repeats
+    unparsed: dict[str, None] = {}
     for inner in CITATION_RE.findall(answer):
-        for item in re.split(r"[;,]|\band\b", inner):
-            section = item.strip().lstrip("§").strip()
+        for item in CITATION_SEPARATORS.split(inner):
+            section = item.strip().lstrip("§").strip().rstrip(".").strip()
+            if not section:
+                continue
             if SECTION_RE.fullmatch(section):
                 found[section] = None
-    return tuple(found)
+            else:
+                unparsed[section] = None
+    return tuple(found), tuple(unparsed)
+
+
+def cited_sections(answer: str) -> tuple[str, ...]:
+    """The sections cited as [§...] in the answer, in order of first appearance."""
+    return parse_citations(answer)[0]
 
 
 def check_citations(answer: str, hits: Sequence[Hit]) -> CitationReport:
     """Compare the sections the answer cites with the sections it was given."""
     given = {hit.chunk.section for hit in hits}
-    cited = cited_sections(answer)
+    cited, unparsed = parse_citations(answer)
+    refused = is_refusal(answer)
     return CitationReport(
         cited=cited,
         unknown=tuple(s for s in cited if s not in given),
-        refused=is_refusal(answer),
-        contradictory=not is_refusal(answer) and NOT_FOUND in answer.upper(),
+        refused=refused,
+        # It both says "not found" and gives an answer: the phrase in a normal answer, or a
+        # refusal that still cites sections.
+        contradictory=(not refused and NOT_FOUND in answer.upper()) or (refused and bool(cited)),
+        unparsed=unparsed,
     )
 
 

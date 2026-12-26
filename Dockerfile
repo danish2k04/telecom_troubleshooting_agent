@@ -5,7 +5,7 @@ FROM python:3.12-slim
 
 # The CPU build of torch is far smaller than the default (CUDA) one, and a container without a
 # GPU does not need it.
-RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+RUN pip install --no-cache-dir torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
 
 WORKDIR /app
 COPY pyproject.toml README.md ./

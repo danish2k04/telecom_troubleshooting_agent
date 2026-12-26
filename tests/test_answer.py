@@ -1,4 +1,6 @@
 import json
+import urllib.error
+import urllib.request
 
 import numpy as np
 import pytest
@@ -19,6 +21,7 @@ from specrag.answer import (
     format_answer,
     format_sources,
     is_refusal,
+    parse_citations,
 )
 from specrag.chunk import Chunk, search_text
 from specrag.embed import embed_passages
@@ -103,6 +106,39 @@ def test_things_that_are_not_citations_are_ignored(answer):
     assert cited_sections(answer) == ()
 
 
+@pytest.mark.parametrize(
+    ("answer", "cited"),
+    [
+        ("Both [§9.2.5 or §6.5].", ("9.2.5", "6.5")),
+        ("Both [§9.2.5/§6.5].", ("9.2.5", "6.5")),
+        ("A trailing full stop [§9.2.5.].", ("9.2.5",)),
+    ],
+)
+def test_other_ways_of_listing_sections_are_read_too(answer, cited):
+    assert parse_citations(answer) == (cited, ())
+
+
+def test_a_citation_item_that_is_not_a_section_is_reported_not_dropped():
+    cited, unparsed = parse_citations("Yes [§9.2.5; see also 6.5] and [§9.2.5 (fig 3)].")
+    assert cited == ("9.2.5",)
+    assert unparsed == ("see also 6.5", "9.2.5 (fig 3)")
+    report = check_citations("Yes [§9.2.5; 99.9 or x].", HITS)
+    assert report.unparsed == ("x",) and report.unknown == ("99.9",)
+    assert "has citations that could not be read: x" in report.problems
+
+
+def test_unicode_digits_are_not_section_numbers():
+    assert cited_sections("Odd [§٣.٢].") == ()  # Arabic-Indic digits
+    assert parse_citations("Odd [§٣.٢].")[1] == ("٣.٢",)
+
+
+def test_a_refusal_that_still_makes_cited_claims_is_contradictory():
+    report = check_citations(f"{NOT_FOUND}\n\nPaging is a mechanism [§9.2.5].", HITS)
+    assert report.refused and report.cited == ("9.2.5",) and report.contradictory
+    assert "gives an answer but also says the answer is not in the sources" in report.problems
+    assert check_citations(NOT_FOUND, HITS).problems == []  # a plain refusal is still fine
+
+
 def test_a_correct_cited_answer_has_no_problems():
     report = check_citations("Stored 48 hours [§9.2.5].", HITS)
     assert report.cited == ("9.2.5",) and report.unknown == () and not report.refused
@@ -166,6 +202,21 @@ def test_chat_sends_the_model_messages_and_repeatable_settings(ollama):
     assert payload["model"] == "some:model" and payload["messages"] == MESSAGES
     assert payload["stream"] is False
     assert payload["options"] == {"temperature": 0, "num_ctx": CONTEXT_TOKENS}
+
+
+def test_chat_does_not_double_the_slash_when_the_address_ends_with_one(monkeypatch):
+    # Not checked against the fake server: Python's http.server rewrites a leading "//" to "/",
+    # which would hide the mistake. So look at the address the client builds.
+    seen = []
+
+    def refuse(request, timeout):
+        seen.append(request.full_url)
+        raise urllib.error.URLError("stop here")
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    with pytest.raises(LLMError):
+        chat(MESSAGES, base_url="http://example.test:11434/")
+    assert seen == ["http://example.test:11434/api/chat"]
 
 
 def test_chat_uses_the_default_model_unless_told_otherwise(ollama):

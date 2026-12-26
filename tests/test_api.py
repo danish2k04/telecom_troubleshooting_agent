@@ -51,6 +51,16 @@ def test_search_returns_the_best_sections_with_their_text(client):
     assert first["cited"] is None  # only /ask knows what was cited
 
 
+@pytest.mark.parametrize("method", ["hybrid", "bm25", "vector"])
+def test_search_passes_the_requested_method_to_the_searcher(searcher, ollama, method):
+    seen = []
+    original = searcher.search
+    searcher.search = lambda *a, **kw: (seen.append(kw["method"]), original(*a, **kw))[1]
+    client = TestClient(create_app(searcher, ollama_url=ollama.url))
+    assert client.post("/search", json={"question": "paging", "method": method}).status_code == 200
+    assert seen == [method]
+
+
 def test_search_method_is_checked(client):
     assert client.post("/search", json={"question": "x", "method": "magic"}).status_code == 422
     bm25 = client.post("/search", json={"question": "paging", "method": "bm25"})
@@ -124,6 +134,66 @@ def test_ask_says_bad_gateway_when_nothing_is_listening(searcher):
     assert response.status_code == 502
 
 
+JSON = {"content-type": "application/json"}
+
+
+@pytest.mark.parametrize("path", ["/search", "/ask"])
+def test_a_lone_surrogate_in_the_question_is_a_422_not_a_crash(client, path):
+    body = b'{"question": "RRC \\ud800 paging", "k": 3}'  # \ud800 is not text that UTF-8 can hold
+    response = client.post(path, content=body, headers=JSON)
+    assert response.status_code == 422  # it used to be a 500: the error reply echoed the input
+    assert response.json()["detail"][0]["loc"] == ["body", "question"]
+
+
+@pytest.mark.parametrize("path", ["/search", "/ask"])
+def test_nan_as_k_is_a_422_not_a_crash(client, path):
+    response = client.post(path, content=b'{"question": "paging", "k": NaN}', headers=JSON)
+    assert response.status_code == 422
+
+
+def test_a_422_says_what_is_wrong_without_echoing_the_input_back(client):
+    response = client.post("/search", json={"question": "x" * 100_000})
+    assert response.status_code == 422
+    assert len(response.content) < 1000  # not 100 KB
+    assert "xxxx" not in response.text
+    detail = response.json()["detail"][0]
+    assert detail["loc"] == ["body", "question"] and detail["type"] == "string_too_long"
+
+
+def test_every_response_carries_basic_security_headers(client):
+    for response in (client.get("/health"), client.get("/nope"), client.get("/")):
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["x-frame-options"] == "DENY"
+        assert response.headers["referrer-policy"] == "no-referrer"
+
+
+def test_the_page_has_its_content_security_policy_as_a_real_header_too(client):
+    policy = client.get("/").headers["content-security-policy"]
+    assert "default-src 'none'" in policy and "frame-ancestors 'none'" in policy
+    assert "content-security-policy" not in client.get("/health").headers
+
+
+def test_health_and_the_page_do_not_wait_for_the_worker_threads(client):
+    import inspect
+
+    from specrag import api
+
+    routes = {r.path: r.endpoint for r in client.app.routes}
+    # A long /ask keeps worker threads busy; these two run on the event loop instead.
+    assert inspect.iscoroutinefunction(routes["/health"])
+    assert inspect.iscoroutinefunction(routes["/"])
+    assert not inspect.iscoroutinefunction(routes["/ask"])  # blocking work stays in threads
+    assert api.PAGE_CSP.endswith("frame-ancestors 'none'")
+
+
+def test_a_refusal_that_still_cites_is_flagged_by_the_api(client, ollama):
+    reply(ollama, "NOT FOUND IN THE PROVIDED SECTIONS\n\nThe network pages the UE [§2].")
+    body = client.post("/ask", json={"question": "paging"}).json()
+    assert body["refused"] and body["cited"] == ["2"]
+    assert any("also says the answer is not in the sources" in w for w in body["warnings"])
+    assert "data.cited.length" in client.get("/").text  # and the page then shows the text
+
+
 def test_unknown_routes_are_404_and_wrong_methods_405(client):
     assert client.get("/nope").status_code == 404
     assert client.get("/ask").status_code == 405
@@ -133,6 +203,14 @@ def test_serve_command_is_registered_and_listens_on_this_machine_only():
     args = cli.build_parser().parse_args(["serve", "38.300", "--version", "j50"])
     assert args.func is cli.serve
     assert (args.host, args.port) == ("127.0.0.1", 8000)
+
+
+@pytest.mark.parametrize("port", ["0", "70000", "-1", "abc"])
+def test_serve_rejects_a_port_that_cannot_exist(port, capsys):
+    with pytest.raises(SystemExit) as info:
+        cli.main(["serve", "38.300", "--version", "j50", "--port", port])
+    assert info.value.code == 2
+    assert "--port" in capsys.readouterr().err
 
 
 def test_serve_starts_uvicorn_with_the_loaded_app(tmp_path, monkeypatch):

@@ -195,6 +195,24 @@ def test_whole_sections_gives_every_part_in_order_as_one_source():
     assert hits[1].chunk.text == "handover once"  # a section with one part is unchanged
 
 
+def test_whole_sections_joins_the_parts_in_order_even_if_the_chunks_arrive_scrambled():
+    a1, a2, b = part_two_wins_chunks()
+    searcher = Searcher([a2, b, a1], np.zeros((3, 2), dtype=np.float32))
+    first = searcher.sources("handover", k=2, method="bm25", whole_sections=True)[0].chunk
+    assert first.text == "intro words first part\nhandover handover handover"
+
+
+def test_bge_base_gets_the_same_question_hint_as_the_default(tmp_path):
+    model = FakeModel()
+    seen = []
+    original = model.encode
+    model.encode = lambda text, **kw: (seen.append(text), original(text, **kw))[1]
+    Searcher(CHUNKS, np.zeros((3, 3), dtype=np.float32), model, "BAAI/bge-base-en-v1.5").search(
+        "Paging Q", method="vector"
+    )
+    assert seen == [QUERY_PREFIX + "Paging Q"]
+
+
 def test_whole_sections_stays_within_the_word_budget():
     searcher = Searcher(part_two_wins_chunks(), np.zeros((3, 2), dtype=np.float32))
     # best parts: 3 words + 2 words = 5; adding the other part of section 1 costs 4 more

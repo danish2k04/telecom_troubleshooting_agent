@@ -20,13 +20,13 @@ from helpers import (
     write_data,
 )
 from specrag import cli
-from specrag.chunk import Chunk, chunks_path, read_jsonl, write_jsonl
+from specrag.chunk import Chunk, chunks_path, read_jsonl, search_text, write_jsonl
 from specrag.cli import main
 from specrag.download import DownloadError
-from specrag.embed import MODEL_NAME, load_vectors, save_vectors
+from specrag.embed import MODEL_NAME, embed_passages, load_vectors, save_vectors
 from specrag.evaluation import load_answers
 from specrag.judge import answer_sha
-from specrag.search import fingerprint, index_file
+from specrag.search import Searcher, fingerprint, index_file
 
 
 @pytest.fixture
@@ -342,6 +342,115 @@ def test_cli_latency_rejects_zero_searches(tmp_path, capsys):
     assert "--searches" in capsys.readouterr().err
 
 
+def write_rows(path, rows):
+    with path.open("w", encoding="utf-8") as f:
+        for id_, question, gold, evidence, style in rows:
+            row = {"id": id_, "question": question, "gold_sections": [gold],
+                   "evidence": evidence, "style": style}
+            f.write(json.dumps(row) + "\n")
+    return path
+
+
+def write_two_part_data(tmp_path):
+    """Section 1 has two parts; the whole section is only given with --whole-sections."""
+    chunks = [
+        Chunk("a:1", "38.300", "j50", "1", "Handover", "Handover", 1, 2, "intro words first part"),
+        Chunk("a:2", "38.300", "j50", "1", "Handover", "Handover", 2, 2, "handover handover handover"),
+        Chunk("b", "38.300", "j50", "2", "Other", "Other", 1, 1, "handover once"),
+    ]
+    write_jsonl(chunks, chunks_path(tmp_path, "38.300", "j50"))
+    vectors = embed_passages(FakeModel(), [search_text(c) for c in chunks])
+    save_vectors(
+        index_file(tmp_path, "38.300", "j50"), [c.id for c in chunks], vectors, MODEL_NAME,
+        fingerprint(chunks),
+    )
+
+
+def test_cli_ask_whole_sections_sends_every_part_of_a_section(tmp_path, monkeypatch, ollama):
+    monkeypatch.setattr(specrag.search, "load_model", FakeModel)
+    write_two_part_data(tmp_path)
+    say(ollama, "Fine [§1].")
+    argv = ask_argv(tmp_path, ollama.url, "handover")
+    assert main(argv) == 0
+    prompt = ollama.requests[-1][1]["messages"][1]["content"]
+    assert ("intro words first part" in prompt) != ("handover handover handover" in prompt)  # one part
+    assert main([*argv, "--whole-sections"]) == 0
+    prompt = ollama.requests[-1][1]["messages"][1]["content"]
+    assert "intro words first part" in prompt and "handover handover handover" in prompt
+
+
+def test_cli_eval_answers_whole_sections_saves_to_its_own_file(tmp_path, monkeypatch, ollama):
+    monkeypatch.setattr(specrag.search, "load_model", FakeModel)
+    write_two_part_data(tmp_path)
+    say(ollama, "Fine [§1].")
+    testset = write_rows(
+        tmp_path / "t.jsonl", [("q1", "handover", "1", "handover handover handover", "keyword")]
+    )
+    argv = ["eval-answers", "38.300", "--version", "j50", "--data-dir", str(tmp_path),
+            "--testset", str(testset), "--ollama-url", ollama.url]
+    assert main(argv) == 0 and main([*argv, "--whole-sections"]) == 0
+    answers = tmp_path / "answers"
+    assert (answers / "38300-j50-llama3.1-8b-k5.jsonl").exists()
+    assert (answers / "38300-j50-llama3.1-8b-k5-whole.jsonl").exists()
+    plain, whole = (ollama.requests[0][1], ollama.requests[1][1])
+    parts = ("intro words first part", "handover handover handover")
+    assert sum(p in plain["messages"][1]["content"] for p in parts) == 1  # one part of section 1
+    assert all(p in whole["messages"][1]["content"] for p in parts)  # both parts
+
+
+def test_cli_latency_times_the_questions_and_calls_it_should(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(specrag.search, "load_model", FakeModel)
+    write_data(tmp_path)
+    questions = ["handover one", "paging two", "random access three", "handover four",
+                 "paging five", "random access six"]
+    evidence = ["A handover moves the UE to another cell.",
+                "The network pages the UE with paging messages.", "random access preamble."]
+    path = write_rows(
+        tmp_path / "six.jsonl",
+        [(f"q{i + 1}", q, str(i % 3 + 1), evidence[i % 3], "keyword") for i, q in enumerate(questions)],
+    )
+    searched, asked = [], []
+    original = Searcher.search
+
+    def recording_search(self, question, k=5, method="hybrid", by_section=False):
+        searched.append((question, by_section))
+        return original(self, question, k=k, method=method, by_section=by_section)
+
+    monkeypatch.setattr(Searcher, "search", recording_search)
+    monkeypatch.setattr(cli, "answer_question", lambda searcher, q, **kw: asked.append(q))
+    argv = ["latency", "38.300", "--version", "j50", "--data-dir", str(tmp_path), "--testset",
+            str(path), "--searches", "3", "--answers", "2"]
+    assert main(argv) == 0
+    # spread out over the whole test set (questions 1, 3 and 5), not just the first three
+    timed = ["handover one", "random access three", "paging five"]
+    assert searched[0] == (questions[0], True)  # the warm-up is the first of them
+    assert [q for q, _ in searched[1:4]] == timed  # bm25 round
+    assert len(searched) == 1 + 3 * 3 and all(by_section for _, by_section in searched)
+    assert asked == [questions[0], questions[0], questions[3]]  # warm-up, then questions 1 and 4
+    assert "answer (llama3.1:8b)" in capsys.readouterr().out
+
+
+def test_commands_use_the_data_folder_of_the_current_directory_by_default(
+    tmp_path, monkeypatch, capsys
+):
+    write_data(tmp_path / "data")
+    monkeypatch.chdir(tmp_path)
+    assert main(["search", "38.300", "paging", "--version", "j50", "--method", "bm25"]) == 0
+    assert "Paging" in capsys.readouterr().out
+
+
+def test_cli_eval_shows_at_most_five_problems_but_counts_them_all(tmp_path, capsys):
+    write_data(tmp_path)
+    testset = write_rows(
+        tmp_path / "bad.jsonl",
+        [(f"b{i}", "handover", "1", "a sentence found nowhere", "keyword") for i in range(7)],
+    )
+    assert main(eval_argv(tmp_path, testset)) == 1
+    err = capsys.readouterr().err
+    assert "does not match these chunks (7)" in err
+    assert err.count("the evidence quote is not in") == 5
+
+
 def test_cli_eval_without_a_test_set_file_is_a_clean_error(tmp_path, capsys):
     write_data(tmp_path)
     assert main(eval_argv(tmp_path, tmp_path / "missing.jsonl")) == 1
@@ -522,6 +631,24 @@ def test_cli_judge_grades_the_saved_answers_and_summarises(tmp_path, monkeypatch
     assert "compared with the human labels" not in out  # no labels file: no comparison
     judged_file = next((tmp_path / "judgements").glob("*--judged-by-judge-1.jsonl"))
     assert len(judged_file.read_text(encoding="utf-8").splitlines()) == 3
+
+
+def test_cli_judge_ignores_saved_answers_for_questions_not_in_the_test_set(
+    tmp_path, monkeypatch, capsys, ollama
+):
+    monkeypatch.setattr(specrag.search, "load_model", FakeModel)
+    testset = write_eval_files(tmp_path)
+    make_answers(tmp_path, testset, ollama)
+    answers_file = next((tmp_path / "answers").glob("*.jsonl"))
+    stray = json.loads(answers_file.read_text(encoding="utf-8").splitlines()[0])
+    stray["id"] = "q99"  # an answer to a question that is no longer in the test set
+    with answers_file.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(stray) + "\n")
+    capsys.readouterr()
+    no_labels = tmp_path / "no-such-labels.jsonl"
+    assert main(judge_argv(tmp_path, testset, ollama.url, "--labels", str(no_labels))) == 0
+    judged_file = next((tmp_path / "judgements").glob("*--judged-by-judge-1.jsonl"))
+    assert len(judged_file.read_text(encoding="utf-8").splitlines()) == 3  # not 4
 
 
 def test_cli_judge_compares_with_human_labels_when_they_exist(

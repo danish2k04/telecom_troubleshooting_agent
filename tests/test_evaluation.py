@@ -586,6 +586,21 @@ def test_run_answers_records_whether_the_reference_sentence_was_given_to_the_mod
     assert [r.context for r in records] == ["answer text given", "right section, wrong part"]
 
 
+def test_the_reference_sentence_counts_as_given_when_any_section_has_it_not_just_the_first(
+    searcher, ollama, tmp_path
+):
+    # "handover" ranks section 1 first, but the evidence is in section 3, which is also given
+    q = Question("q", "handover", ("3",), "random access preamble.", "keyword")
+    records = run_answers(searcher, [q], tmp_path / "a.jsonl", base_url=ollama.url)
+    assert records[0].retrieved[0] == "1" and "3" in records[0].retrieved
+    assert records[0].evidence_in_context is True
+
+
+def test_the_paraphrase_cut_is_70_percent_of_the_content_words():
+    # test_evaluation's own checks import this constant, so pin its value here
+    assert PARAPHRASE_MAX_OVERLAP == 0.7
+
+
 def test_run_answers_records_a_contradictory_answer(searcher, ollama, tmp_path):
     ollama.body = json.dumps({"message": {"content": "Yes [§2]. NOT FOUND IN THE PROVIDED SECTIONS"}})
     records = run_answers(searcher, QUESTIONS[:1], tmp_path / "a.jsonl", base_url=ollama.url)

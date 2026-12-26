@@ -293,6 +293,17 @@ def max_words_arg(value: str) -> int:
     return number
 
 
+def port_arg(value: str) -> int:
+    """argparse type for --port: a whole number from 1 to 65535."""
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a whole number") from None
+    if not 1 <= number <= 65535:
+        raise argparse.ArgumentTypeError(f"must be between 1 and 65535, got {number}")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="specrag", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -345,7 +356,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("spec", help="spec number, e.g. 38.300")
     p.add_argument("--version", required=True, help="archive version code, e.g. j50")
     p.add_argument("--host", default="127.0.0.1", help="default 127.0.0.1 (this machine only)")
-    p.add_argument("--port", type=int, default=8000, help="default 8000")
+    p.add_argument("--port", type=port_arg, default=8000, help="default 8000")
     p.add_argument("--model", default=DEFAULT_MODEL, help=f"Ollama model (default {DEFAULT_MODEL})")
     p.add_argument("--ollama-url", default=OLLAMA_URL, help=f"default: {OLLAMA_URL}")
     p.add_argument("--data-dir", type=Path, default=Path("data"), help="default: ./data")

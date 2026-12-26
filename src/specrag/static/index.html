@@ -175,6 +175,8 @@ function render(data, seconds) {  // data comes from /ask or /search
     if (data.refused) {
       card.append(el("div", { class: "note refused",
         text: "Not found in the retrieved sections. Try the spec's own terms, or check the sections below." }));
+      // A refusal that still cites sections is contradictory: show its text instead of hiding it.
+      if (data.cited.length) card.append(renderAnswer(data.answer));
     } else {
       card.append(renderAnswer(data.answer));
     }
